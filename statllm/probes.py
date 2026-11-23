@@ -1266,29 +1266,29 @@ class GridWalkArrayProbe(ArrayProbe):
         }
 
 
-# Active High-Discrimination Benchmark Suite (Ordered strictly by empirical Out-of-Sample MDI)
+# Active High-Discrimination Benchmark Suite (Core 5 Tier A/B Probes)
 PROBES: Dict[str, ArrayProbe] = {
-    "arr_pseudo_cvc5": PseudoCVCArrayProbe(),# Q1: 3字母高熵伪词音节 (Tier A)
-    "arr_int5": IntArrayProbe(),             # Q2: 经典 1~100 整数基准 (Tier A)
-    "arr_letter5": LetterArrayProbe(),       # Q3: 5个随机大写字母 (Tier A)
-    "arr_int_big5": BigIntArrayProbe(),      # Q4: 跨数量级大整数 (Tier B)
-    "arr_prime5": PrimeArrayProbe(),         # Q5: 100以内质数基准 (Tier B)
+    "arr_pseudo_cvc5": PseudoCVCArrayProbe(),# Q1: 3字母高熵伪词音节 (Tier A, MDI 42.67)
+    "arr_int5": IntArrayProbe(),             # Q2: 经典 1~100 整数基准 (Tier A, MDI 43.57)
+    "arr_letter5": LetterArrayProbe(),       # Q3: 5个随机大写字母 (Tier A, MDI 40.44)
+    "arr_int_big5": BigIntArrayProbe(),      # Q4: 跨数量级大整数 (Tier A, MDI 54.03)
+    "arr_prime5": PrimeArrayProbe(),         # Q5: 100以内质数基准 (Tier B, MDI 21.46)
 }
 
 # Complete Registry for All 12 Empirical Probes
 ALL_PROBES: Dict[str, ArrayProbe] = {
-    "arr_pseudo_cvc5": PROBES["arr_pseudo_cvc5"],# Q1 (Tier A)
-    "arr_int5": PROBES["arr_int5"],              # Q2 (Tier A)
-    "arr_letter5": PROBES["arr_letter5"],        # Q3 (Tier A)
-    "arr_int_big5": PROBES["arr_int_big5"],      # Q4 (Tier B)
-    "arr_prime5": PROBES["arr_prime5"],          # Q5 (Tier B)
-    "arr_dice6": DiceArrayProbe(),               # Q6 (Tier C)
-    "arr_color5": ColorArrayProbe(),             # Q7 (Tier C)
-    "arr_perm5": PermutationArrayProbe(),        # Q8 (Tier C)
-    "arr_grid_walk6": GridWalkArrayProbe(),      # Q9 (Tier D)
-    "arr_coin10": CoinArrayProbe(),              # Q10 (Tier D)
-    "arr_bit8": BitArrayProbe(),                 # Q11 (Tier D)
-    "arr_rps5": RPSArrayProbe(),                 # Q12 (Tier D)
+    "arr_pseudo_cvc5": PROBES["arr_pseudo_cvc5"],# Q1 (Tier A, MDI 42.67)
+    "arr_int5": PROBES["arr_int5"],              # Q2 (Tier A, MDI 43.57)
+    "arr_letter5": PROBES["arr_letter5"],        # Q3 (Tier A, MDI 40.44)
+    "arr_int_big5": PROBES["arr_int_big5"],      # Q4 (Tier A, MDI 54.03)
+    "arr_prime5": PROBES["arr_prime5"],          # Q5 (Tier B, MDI 21.46)
+    "arr_dice6": DiceArrayProbe(),               # Q6 (Tier B, MDI 11.72)
+    "arr_color5": ColorArrayProbe(),             # Q7 (Tier B, MDI 11.91)
+    "arr_perm5": PermutationArrayProbe(),        # Q8 (Tier C, MDI 5.96)
+    "arr_grid_walk6": GridWalkArrayProbe(),      # Q9 (Tier C, MDI 9.94)
+    "arr_coin10": CoinArrayProbe(),              # Q10 (Tier D, MDI 2.25)
+    "arr_bit8": BitArrayProbe(),                 # Q11 (Tier D, MDI 2.69)
+    "arr_rps5": RPSArrayProbe(),                 # Q12 (Tier D, MDI 2.44)
 }
 
 

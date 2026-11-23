@@ -378,7 +378,7 @@ const I18N = {
     tr_dedup: "去重遵从率",
     tr_seq: "典型序列示例",
     sec9_sub2: "9.2 消融实验：原始 MLE 对比 LOO-CV 标量对数线性池化 (Ablation Analysis)",
-    sec9_ablation_desc: "在包含 13 个主流基础模型、6,578 条真实 API 采样（覆盖无扰动、人设 Persona、多轮闲聊 Chit-chat 与长上下文噪声 Context Noise）的 5 核心探针留一交叉验证中：采用 $\\beta=0.25$ 精确因子分解结合 LOO-CV 标量对数线性池化，在保持 ~93.6%–94.2% 高归因准确率的同时，将预期校准误差（ECE）从 ~0.030 压降至 ~0.012（降幅超 50%），实现零孔多塞循环并支持社区新模型免重训即插即用。",
+    sec9_ablation_desc: "在包含 13 个主流基础模型、6,578 条真实 API 采样（覆盖无扰动、人设 Persona、多轮闲聊 Chit-chat 与长上下文噪声 Context Noise）的 5 核心探针留一交叉验证中：采用 $\\beta=0.25$ 精确因子分解结合 LOO-CV 标量对数线性池化，将对齐 5 题归因准确率从 93.8% 提升至 95.9%（65,000 轮蒙特卡洛抽样从 92.4% 提升至 94.7%），将负对数似然（NLL）从 0.373 降至 0.164、预期校准误差（ECE）压降超 60%（对齐 0.041→0.016，MC 0.051→0.002），实现零孔多塞循环并支持社区新模型免重训即插即用。",
     sec10_title: "§ 10. 参考文献与数理引证 (References & Bibliography)",
     ref1: "[1] Jelinek, F., & Mercer, R. L. (1980). Interpolated estimation of Markov source parameters from sparse data. In <em>Proceedings of the Workshop on Pattern Recognition in Practice</em>, Amsterdam: North-Holland.",
     ref2: "[2] Dirichlet, P. G. L. (1839). Sur une nouvelle méthode pour la détermination des intégrales multiples. <em>Journal de Mathématiques Pures et Appliquées</em>, 4, 164–168.",
@@ -705,7 +705,7 @@ const I18N = {
     tr_dedup: "Deduplication Compliance",
     tr_seq: "Representative Sequence",
     sec9_sub2: "9.2 Ablation Study: Raw MLE vs. LOO-CV Scalar Log-Linear Pooling",
-    sec9_ablation_desc: "Across 13 foundation models and 6,578 real API samples (covering clean, persona, chit-chat, and long-context noise perturbations) in 5-probe Leave-One-Out evaluation: exact factorizations with $\\beta=0.25$ and LOO-CV scalar log-linear pooling achieve ~93.6%–94.2% attribution accuracy while cutting Expected Calibration Error (ECE) by >50% (from ~0.030 to ~0.012), with zero Condorcet cycles and zero-retraining generalization to new models.",
+    sec9_ablation_desc: "Across 13 foundation models and 6,578 real API samples (covering clean, persona, chit-chat, and long-context noise perturbations) in 5-probe Leave-One-Out evaluation: exact factorizations with $\\beta=0.25$ and LOO-CV scalar log-linear pooling boost aligned 5-probe accuracy from 93.8% to 95.9% (65,000-episode MC from 92.4% to 94.7%), reduce NLL from 0.373 to 0.164, and cut Expected Calibration Error (ECE) by >60% (0.041 to 0.016 aligned; 0.051 to 0.002 MC), with zero Condorcet cycles and zero-retraining generalization to new models.",
     sec10_title: "§ 10. References & Bibliography",
     ref1: "[1] Jelinek, F., & Mercer, R. L. (1980). Interpolated estimation of Markov source parameters from sparse data. In <em>Proceedings of the Workshop on Pattern Recognition in Practice</em>, Amsterdam: North-Holland.",
     ref2: "[2] Dirichlet, P. G. L. (1839). Sur une nouvelle méthode pour la détermination des intégrales multiples. <em>Journal de Mathématiques Pures et Appliquées</em>, 4, 164–168.",
@@ -2161,7 +2161,7 @@ function renderRobustAttribution(robust) {
     ? `<span class="text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">${escapeHtml(t("robust_badge_flipped"))}</span>`
     : `<span class="text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">${escapeHtml(t("robust_badge_confirmed"))}</span>`;
 
-  const methodBadgeHtml = robust.calibration_method === "log_linear_pooling"
+  const methodBadgeHtml = (robust.calibration_method === "loo_cv_log_linear_pooling" || robust.calibration_method === "log_linear_pooling")
     ? `<span class="hidden sm:inline-flex text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">${escapeHtml(t("robust_method_llp"))}</span>`
     : "";
 
@@ -2527,7 +2527,8 @@ function renderClusterCanvas(clusterData, overrideHighlight = undefined) {
   const pcaNoticeEl = document.getElementById("pca-user-point-notice");
   if (pcaNoticeEl) {
     if (cachedEvaluationData !== null && !clusterData.user_point) {
-      pcaNoticeEl.textContent = t("pca_null_user_notice");
+      const serverNotice = clusterData.user_point_notice && clusterData.user_point_notice[currentLang];
+      pcaNoticeEl.textContent = serverNotice || t("pca_null_user_notice");
       pcaNoticeEl.classList.remove("hidden");
     } else {
       pcaNoticeEl.classList.add("hidden");
