@@ -95,7 +95,7 @@
         <!-- Database Status Badge -->
         <div class="hidden md:flex items-center space-x-2 text-xs text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-lg font-mono">
           <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-          <span id="header-db-stats">600 条真实 API 样本</span>
+          <span id="header-db-stats">—</span>
         </div>
 
         <!-- Language Switcher Button (Pure SVG icon, no emoji) -->
@@ -128,19 +128,19 @@
           根据回答精准鉴定大模型底座
         </h1>
         <p class="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed max-w-4xl" data-i18n="hero_desc">
-          基于离散多项分布偏置（Numeric Generation Bias）与指令覆写遵从度，通过向黑盒模型发送 $n_1$ 个标准随机探针并收集 $n_2$ 次回答，构建联合对数似然函数并计算 95% Bootstrap 置信区间。
+          基于离散多项分布偏置与指令遵从特征，向黑盒模型发送标准离散探针并结合 LOO-CV 对数线性池化、双基线（$H_0$ 均匀零假设 + $H_{\text{pop}}$ 通用大模型背景）开域 OOD 诊断与向量化 $B=800$ Bootstrap 后验置信区间实现精准溯源。
         </p>
         
         <!-- Feature Highlights Chips -->
         <div class="flex flex-wrap items-center gap-2.5 pt-4 text-xs font-mono text-slate-600 dark:text-slate-400">
           <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800" data-i18n="chip_probes">
-            ✓ 5 组自回归离散探针
+            ✓ 5 核心 + 7 扩展离散探针
           </span>
           <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800" data-i18n="chip_jm">
-            ✓ Jelinek-Mercer 位置感知插值
+            ✓ Jelinek-Mercer 位置插值 + LOO-CV 池化
           </span>
           <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800" data-i18n="chip_boot">
-            ✓ B=800 非参数 Bootstrap
+            ✓ B=800 向量化 Bootstrap 后验 CI
           </span>
           <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800" data-i18n="chip_api">
             ✓ 严格零合成真实 API 底库
@@ -233,6 +233,9 @@
         <!-- Probe Validation & Mismatch Warning Banner -->
         <div id="mismatch-warning-container" class="hidden"></div>
 
+        <!-- Open-World OOD Diagnostic Banner -->
+        <div id="ood-warning-container" class="hidden"></div>
+
         <!-- Section 1: Statistical Advisory & Model Empirical Confidence Intervals -->
         <div id="section-statistical-advisory-and-ci" class="space-y-4">
           <!-- Sample Size & Uncertainty Advisory Banner (Dynamic based on data quantity & CI span) -->
@@ -246,11 +249,11 @@
                   各模型独立吻合度与 95% 置信区间
                 </h3>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-1 font-sans" data-i18n="forest_subtitle">
-                  基于狄利克雷-多项分布零假设评估的单模型独立吻合度与置信区间（独立指标，非归一化，总和不为 100%）
+                  基于狄利克雷-多项分布精确零假设评估的单模型独立吻合度与置信区间（独立指标，非归一化，总和不为 100%）
                 </p>
               </div>
               <div class="flex items-center gap-2 font-mono text-xs text-slate-500 dark:text-slate-400">
-                <span class="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800" data-i18n="forest_boot">Bootstrap B=800</span>
+                <span class="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800" data-i18n="forest_boot">双层区间: 68% / 95%</span>
               </div>
             </div>
 
@@ -273,16 +276,19 @@
               <div>
                 <h4 class="text-sm font-bold text-slate-800 dark:text-slate-200" data-i18n="pca_title">二维降维分布图</h4>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-1" data-i18n="pca_desc">
-                  散点为各模型经验特征分布云团；★ 星标为当前测试样本的投影位置。
+                  散点为各模型经验特征分布云团；★ 星标为当前测试样本的中性子空间投影（无后验循环收缩）。
                 </p>
               </div>
-              <span class="text-xs font-mono px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 font-semibold shrink-0 whitespace-nowrap">2D PCA</span>
+              <span id="pca-variance-badge" class="text-xs font-mono px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 font-semibold shrink-0 whitespace-nowrap">2D PCA</span>
             </div>
 
             <!-- Interactive Model Legend (Click or Hover to Highlight) -->
             <div id="pca-legend-container" class="flex flex-wrap items-center gap-1.5 py-1 select-none">
               <!-- Dynamically populated model badges with interactive hover/click -->
             </div>
+
+            <!-- Notice shown when 0 core PCA-indexed probes were submitted -->
+            <div id="pca-user-point-notice" class="hidden rounded-lg border border-sky-500/30 bg-sky-500/10 dark:border-sky-400/20 dark:bg-sky-950/30 px-3 py-2 text-xs text-sky-800 dark:text-sky-300 font-sans"></div>
 
             <div class="relative w-full h-80 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-hidden group">
               <canvas id="cluster-canvas" class="w-full h-full cursor-crosshair"></canvas>
@@ -395,7 +401,7 @@
               <svg class="w-4 h-4 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
               <span data-i18n="matrix_focus_title">两两模型分位数透视与对比</span>
             </h3>
-            <span id="matrix-pair-samples" class="text-xs font-mono text-slate-500 dark:text-slate-400">N=43</span>
+            <span id="matrix-pair-samples" class="text-xs font-mono text-slate-500 dark:text-slate-400">N=--</span>
           </div>
 
           <!-- Model Selectors with custom styled dropdowns -->
@@ -488,17 +494,24 @@
 
           <!-- Live Output Card -->
           <div id="matrix-live-result" class="hidden bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-2 text-xs font-mono">
-            <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-1.5">
-              <strong class="text-slate-800 dark:text-slate-200" data-i18n="matrix_live_result_title">单题诊断结果：</strong>
-              <span id="matrix-live-top-model" class="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-800">--</span>
-            </div>
-            <div class="grid grid-cols-2 gap-2 text-slate-600 dark:text-slate-400">
-              <div><span data-i18n="matrix_live_pa">模型 A 瞬时后验: </span><strong id="live-pa" class="text-slate-800 dark:text-slate-200">--%</strong></div>
-              <div><span data-i18n="matrix_live_pb">模型 B 瞬时后验: </span><strong id="live-pb" class="text-slate-800 dark:text-slate-200">--%</strong></div>
-            </div>
-            <div class="pt-1 flex items-center justify-between">
-              <span><span data-i18n="matrix_live_delta">瞬时概率差 Δ: </span><strong id="live-delta" class="text-sm font-bold text-sky-600 dark:text-sky-400">--%</strong></span>
-              <span id="live-outlier-tag" class="text-[11px] font-semibold"></span>
+            <div id="live-invalid-warning" class="hidden rounded-md border border-rose-500/40 bg-rose-500/10 dark:bg-rose-950/40 px-2.5 py-2 text-rose-700 dark:text-rose-300 font-sans text-xs"></div>
+            <div id="live-valid-body" class="space-y-2">
+              <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-1.5">
+                <strong class="text-slate-800 dark:text-slate-200" data-i18n="matrix_live_result_title">单题诊断结果：</strong>
+                <span id="matrix-live-top-model" class="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-300 dark:border-sky-800">--</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2 text-slate-600 dark:text-slate-400">
+                <div><span data-i18n="matrix_live_pa">模型 A 瞬时后验: </span><strong id="live-pa" class="text-slate-800 dark:text-slate-200">--%</strong></div>
+                <div><span data-i18n="matrix_live_pb">模型 B 瞬时后验: </span><strong id="live-pb" class="text-slate-800 dark:text-slate-200">--%</strong></div>
+              </div>
+              <div id="live-fitness-row" class="grid grid-cols-2 gap-2 text-slate-600 dark:text-slate-400">
+                <div><span data-i18n="matrix_live_fit_a">模型 A 独立吻合度: </span><strong id="live-fit-a" class="text-emerald-700 dark:text-emerald-400">--%</strong></div>
+                <div><span data-i18n="matrix_live_fit_b">模型 B 独立吻合度: </span><strong id="live-fit-b" class="text-emerald-700 dark:text-emerald-400">--%</strong></div>
+              </div>
+              <div class="pt-1 flex items-center justify-between">
+                <span><span data-i18n="matrix_live_delta">瞬时概率差 Δ: </span><strong id="live-delta" class="text-sm font-bold text-sky-600 dark:text-sky-400">--%</strong></span>
+                <span id="live-outlier-tag" class="text-[11px] font-semibold"></span>
+              </div>
             </div>
           </div>
         </div>
@@ -539,11 +552,11 @@
           </div>
           
           <h1 class="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight" data-i18n="theory_title">
-            StatLLM: 基于离散数值指纹与反对称锦标赛势函数的黑盒基础模型贝叶斯归因框架
+            StatLLM: 基于离散数值指纹、LOO-CV 对数线性池化与开域 OOD 诊断的黑盒大模型贝叶斯归因框架
           </h1>
           
           <p class="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed" data-i18n="theory_subtitle">
-            深入阐述系统构建的核心数理基础：离散状态多项似然、Jelinek-Mercer 位置自回归插值、中心极限定理有限样本标准误、历史负轴倒挂率自适应加权与反对称锦标赛净势函数。
+            深入阐述系统构建的核心数理基础：精确保概率离散因子分解、Jelinek-Mercer 位置自回归插值、向量化 $B=800$ Bootstrap 后验置信区间、双基线（$H_0$ + $H_{\text{pop}}$）开域 OOD 判别、中性子空间 2D PCA 投影与 LOO-CV 标量对数线性池化。
           </p>
         </header>
 
@@ -553,11 +566,11 @@
             <span class="text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400 font-mono" data-i18n="paper_abstract_title">Abstract / 论文摘要</span>
           </div>
           <p class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed italic" data-i18n="paper_abstract_content">
-            大语言模型（LLMs）的广泛商用化伴随着模型伪造、未经声明的知识蒸馏以及闭源 API 逆向套壳等严峻合规与审计挑战。现有归因方法多依赖内部权重、激活状态或输出 Logits，无法适用于纯黑盒闭源服务。本文提出了 StatLLM——一种完全基于黑盒输入的数理统计归因框架。该框架利用自回归 Transformer 在离散数值生成任务中固有的词元切分偏置、伪随机数生成物理熵缺失以及后训练对齐留下的固有数值偏好，通过设计多道离散数学探针构建无偏经验指纹。在推断机制上，本文提出了融合 Jelinek-Mercer 位置插值的狄利克雷平滑条件概率模型，并证明了传统最大似然估计（MLE）在对抗性提示词扰动下的脆弱性；为此，本文进一步构建了基于两两样本外后验边际分位数的负轴倒挂率加权因子，并导出全成对反对称锦标赛优势张量与标量净支配势函数。理论分析与形式化证明表明：该框架诱导的全局归因胜出者几乎处处唯一且确定、代数上严格满足孔多塞一致性并消除投票死循环，同时具备有限 Lipschitz 扰动稳定度与依据萨诺夫定理的样本量指数收敛一致性。基于 6,500+ 条真实 API 采样的基准实验验证了该方法在对抗扰动下的极高归因准确率与鲁棒性。
+            大语言模型（LLMs）的广泛商用化伴随着模型伪造、未经声明的知识蒸馏以及闭源 API 逆向套壳等严峻合规与审计挑战。现有归因方法多依赖内部权重、激活状态或输出 Logits，无法适用于纯黑盒闭源服务。本文提出了 StatLLM——一种完全基于黑盒文本响应的数理统计归因框架。该框架利用自回归 Transformer 在离散随机生成任务中固有的分词偏置、伪随机物理熵缺失以及后训练对齐印记，通过 12 道离散数学探针构建无偏经验指纹，并在大整数区间（99,000 态三层链式法则）与 $S_5$ 全排列空间（120 态纯单形）上严格满足柯尔莫哥洛夫概率守恒。在稳健聚合上，本文采用经留一交叉验证（LOO-CV）校准的标量对数线性池化 $\widetilde{\mathcal{LL}}(M) = \sum_p w_p \mathcal{LL}_p(M)$，从代数上保证严格传递性、彻底消除孔多塞循环并满足无条件单调性 $\Delta\widetilde{\mathcal{LL}}(M, M^*) \le 0$；在不确定性与开域安全上，结合向量化 $B=800$ 非参数 Bootstrap 后验置信区间、含底库方差下界与 Sigmoid 雅可比校正的有限样本收窄估计、以及相对通用大模型混合背景 $H_{\text{pop}}$ 的开域特异度诊断与无循环收缩的中性子空间 2D PCA 投影，基于 6,578 条真实 API 样本验证了高准确率与强校准稳定性。
           </p>
           <div class="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap gap-2 text-xs text-slate-600 dark:text-slate-400">
             <span class="font-bold font-mono text-slate-800 dark:text-slate-200" data-i18n="paper_keywords_title">关键词 (Keywords):</span>
-            <span class="font-mono text-slate-600 dark:text-slate-400" data-i18n="paper_keywords_content">黑盒模型归因; 离散数值指纹; 狄利克雷平滑; Jelinek-Mercer 位置插值; 负轴倒挂率; 反对称锦标赛张量; 孔多塞一致性; 有限样本方差分解</span>
+            <span class="font-mono text-slate-600 dark:text-slate-400" data-i18n="paper_keywords_content">黑盒模型归因; 离散数值指纹; 狄利克雷平滑; Jelinek-Mercer 位置插值; 标量对数线性池化; 向量化 Bootstrap; 开域 OOD 背景特异度; 中性子空间 PCA</span>
           </div>
         </section>
 
@@ -592,67 +605,62 @@
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$X$$</td>
                   <td class="p-3 font-mono text-xs">$$(x_1, \dots, x_L) \in \mathcal{X}^L$$</td>
-                  <td class="p-3" data-i18n="not_x_desc">模型在探针 $Q$ 下自回归生成的长度为 $L$ 的离散数值序列。</td>
+                  <td class="p-3" data-i18n="not_x_desc">模型在探针 $Q$ 下自回归生成的长度为 $L$ 的离散数值或符号序列。</td>
                 </tr>
                 <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\alpha$$</td>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\beta$$</td>
                   <td class="p-3 font-mono text-xs">$$\mathbb{R}^+$$</td>
-                  <td class="p-3" data-i18n="not_alpha_desc">无信息 Jeffreys 先验伪计数平滑常数，取值 $\alpha = 0.5$。</td>
+                  <td class="p-3" data-i18n="not_beta_desc">对称狄利克雷先验伪计数平滑常数，默认取值 $\beta = 0.25$（大词表下兼顾低偏差与零频保底）。</td>
                 </tr>
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\lambda$$</td>
                   <td class="p-3 font-mono text-xs">$$[0, 1]$$</td>
-                  <td class="p-3" data-i18n="not_lambda_desc">Jelinek-Mercer 位置自回归敏感度凸插值权重，$\lambda \in [0, 1]$。</td>
+                  <td class="p-3" data-i18n="not_lambda_desc">Jelinek-Mercer 位置自回归敏感度凸插值权重，全局与单题实验室统一默认 $\lambda = 0.50$。</td>
                 </tr>
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$H_0$$</td>
                   <td class="p-3 font-mono text-xs">$$\mathcal{P}(\mathcal{X})$$</td>
-                  <td class="p-3" data-i18n="not_h0_desc">探针题目有限状态空间上的离散均匀分布零假设 ($P(x \mid H_0) = 1/K$)。</td>
+                  <td class="p-3" data-i18n="not_h0_desc">探针精确有效定义域上的离散均匀分布零假设（如 $P(x \mid H_0) = 1/K$ 与精确生日/排序特征概率）。</td>
+                </tr>
+                <tr>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$H_{\text{pop}}$$</td>
+                  <td class="p-3 font-mono text-xs">$$\mathcal{P}(\mathcal{X})$$</td>
+                  <td class="p-3" data-i18n="not_hpop_desc">底库所有已知大模型等权混合的通用大模型群体背景分布 $P_{\text{pop}}(x) = \frac{1}{M}\sum_{m} P(x \mid Q, M_m)$。</td>
                 </tr>
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\text{Fitness}(M)$$</td>
                   <td class="p-3 font-mono text-xs">$$[0\%, 100\%]$$</td>
-                  <td class="p-3" data-i18n="not_fit_desc">基于 Sigmoid 逻辑斯蒂映射校准的开域单模型独立吻合度，$\text{Fitness}(M) \in [0\%, 100\%]$。</td>
+                  <td class="p-3" data-i18n="not_fit_desc">相对均匀零假设 $H_0$ 经 Sigmoid 校准的独立吻合度，$\text{Fitness}(M) \in [0\%, 100\%]$。</td>
                 </tr>
                 <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\Delta_p(M_A, M_B)$$</td>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\text{Spec}(M^*)$$</td>
+                  <td class="p-3 font-mono text-xs">$$[0\%, 100\%]$$</td>
+                  <td class="p-3" data-i18n="not_spec_desc">相对通用大模型群体背景 $H_{\text{pop}}$ 的开域特异度，用于区分已知基座与未收录 OOD 模型。</td>
+                </tr>
+                <tr>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$w_p$$</td>
+                  <td class="p-3 font-mono text-xs">$$[0.15, 1.50]$$</td>
+                  <td class="p-3" data-i18n="not_wp_desc">经留一交叉验证（LOO-CV）最小化样本外 NLL 学得的单题标量校准权重（与候选模型无关）。</td>
+                </tr>
+                <tr>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\widetilde{\mathcal{LL}}(M)$$</td>
                   <td class="p-3 font-mono text-xs">$$\mathbb{R}$$</td>
-                  <td class="p-3" data-i18n="not_delta_desc">单次回答复合对数似然差分 $\ln P(X \mid Q_p, M_A) - \ln P(X \mid Q_p, M_B)$（单位：nats）。</td>
+                  <td class="p-3" data-i18n="not_lltilde_desc">标量对数线性池化联合证据 $\widetilde{\mathcal{LL}}(M) = \sum_{r=1}^{n_2} w_{p(r)} \mathcal{LL}_r(M)$。</td>
                 </tr>
                 <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$P_{05}(M_A, M_B)$$</td>
-                  <td class="p-3 font-mono text-xs">$$[-1, +1]$$</td>
-                  <td class="p-3" data-i18n="not_p05_desc">样本外单题后验概率差 $\delta_p^{\text{post}}(X; M_A, M_B) = P_{\text{OOS}}(M_A \mid X) - P_{\text{OOS}}(M_B \mid X)$ 在真值模型 $M_A$ 下的 5% 悲观分位数。</td>
-                </tr>
-                <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$R_p(M_A, M_B)$$</td>
-                  <td class="p-3 font-mono text-xs">$$[0, 1]$$</td>
-                  <td class="p-3" data-i18n="not_rp_desc">双向 5% 后验下尾负向赤字幅度 $\max(0, -P_{05}(M_A,M_B), -P_{05}(M_B,M_A))$（界面以百分比 $[0\%, 100\%]$ 呈现）。</td>
-                </tr>
-                <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$w_p(M_A, M_B)$$</td>
-                  <td class="p-3 font-mono text-xs">$$[0.10, 1.00]$$</td>
-                  <td class="p-3" data-i18n="not_wp_desc">对称自适应信噪比加权因子，$w_p(M_A, M_B) \in [0.10, 1.00]$。</td>
-                </tr>
-                <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$T(M_A, M_B)$$</td>
-                  <td class="p-3 font-mono text-xs">$$\mathbb{R}$$</td>
-                  <td class="p-3" data-i18n="not_t_desc">加权成对对抗优势张量，满足严格反对称不变量 $T = -T^T$。</td>
-                </tr>
-                <tr>
-                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$V(M)$$</td>
-                  <td class="p-3 font-mono text-xs">$$\mathbb{R}$$</td>
-                  <td class="p-3" data-i18n="not_v_desc">候选模型标量净支配势函数 $V(M) = \sum_{M'} T(M, M')$。</td>
+                  <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$\Delta\widetilde{\mathcal{LL}}(M, M^*)$$</td>
+                  <td class="p-3 font-mono text-xs">$$(-\infty, 0]$$</td>
+                  <td class="p-3" data-i18n="not_delta_desc">以冠军模型 $M^*$ 为锚点的标量加权对数似然差 $\widetilde{\mathcal{LL}}(M) - \widetilde{\mathcal{LL}}(M^*) \le 0$（无条件非正）。</td>
                 </tr>
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$P_{\text{robust}}(M)$$</td>
                   <td class="p-3 font-mono text-xs">$$[0, 1]$$</td>
-                  <td class="p-3" data-i18n="not_probust_desc">以胜出基准 $M^*$ 为中心锚定的抗涨落加权归一化后验概率，$\sum P_{\text{robust}} = 100\%$。</td>
+                  <td class="p-3" data-i18n="not_probust_desc">标量对数线性池化经 Softmax 归一化的稳健后验概率，$\sum P_{\text{robust}} = 100\%$。</td>
                 </tr>
                 <tr>
                   <td class="p-3 font-mono font-bold text-sky-700 dark:text-sky-400">$$M^*$$</td>
                   <td class="p-3 font-mono text-xs">$$\mathcal{M}$$</td>
-                  <td class="p-3" data-i18n="not_mstar_desc">孔多塞一致的全域稳健胜出模型 $M^*$（满足 $\min_{M'\ne M^*} T(M^*, M') \ge 0$ 且最大化 $V(M)$）。</td>
+                  <td class="p-3" data-i18n="not_mstar_desc">严格传递、无孔多塞环的全局稳健胜出模型 $M^* = \arg\max_{M \in \mathcal{M}} \widetilde{\mathcal{LL}}(M)$。</td>
                 </tr>
               </tbody>
             </table>
@@ -669,7 +677,7 @@
               1.1 自回归采样中的物理熵源缺失 (Entropy Bottleneck in Sampling)
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec1_p1">
-              现代主流自回归大语言模型（基于 Decoder-only Transformer 架构）本质上为离散状态马尔可夫链转移模型，在物理底层并不具备真随机数发生器（TRNG）或热噪声熵源。在生成离散序列（例如让其随机输出 5 个 1 到 100 之间的整数）时，模型的生成概率受未归一化 logits 经 Softmax 温度缩放控制：
+              现代主流自回归大语言模型（基于 Decoder-only Transformer 架构）本质上为离散状态条件转移模型，在物理底层并不具备真随机数发生器（TRNG）或热噪声熵源。在生成离散序列（例如让其随机输出 5 个 1 到 100 之间的整数）时，模型的生成概率受未归一化 logits 经 Softmax 温度缩放控制：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-sky-700 dark:text-sky-300 my-2">
               $$P(x_i \mid \text{context}) = \frac{\exp(z_i / \tau)}{\sum_{j=1}^{|V|} \exp(z_j / \tau)}$$
@@ -685,20 +693,20 @@
           </div>
         </section>
 
-        <!-- Section 2: Dirichlet Smoothing -->
+        <!-- Section 2: Dirichlet Smoothing & Exact Factorizations -->
         <section class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec2_title">
-            § 2. 离散多项分布与非信息狄利克雷平滑
+            § 2. 离散多项分布、狄利克雷平滑与精确保概率因子分解
           </h2>
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec2_sub1">
-              2.1 有限离散状态空间上的多项似然
+              2.1 精确有效状态空间上的多项似然
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec2_p1">
-              设候选模型为 $M \in \mathcal{M}$，探针题目为 $Q$，该题目的有限状态空间基数为 $K$（如 1~100 整数的 $K \approx 102$）。模型 $M$ 在该题目下累计观测到的总加权词频为 $W_M$，特定 Token $x$ 出现的经验频次为 $C_M(x)$。为避免未登录词导致似然计算出现崩溃，引入非信息 Jeffreys 先验平滑参数 $\alpha = 0.5$：
+              设候选模型为 $M \in \mathcal{M}$，探针题目为 $Q$，该题目的精确有效状态空间基数为 $K$（不含占位无效符，例如 `arr_int5` 为 $K=100$、`arr_letter5` 为 $K=26$、`arr_prime5` 为 $K=25$、`arr_pseudo_cvc5` 为 $K=2{,}205$）。模型 $M$ 在该题目下累计观测到的总加权词频为 $W_M$，特定 Token $x$ 出现的经验频次为 $C_M(x)$。引入对称狄利克雷平滑常数 $\beta = 0.25$（无参考样本的模型回退为纯均匀分布 $1/K$）：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-sky-700 dark:text-sky-300 my-2">
-              $$P_{\text{global}}(x \mid Q, M) = \frac{C_M(x) + \alpha}{W_M + \alpha \cdot K}$$
+              $$P_{\text{global}}(x \mid Q, M) = \frac{C_M(x) + \beta}{W_M + \beta \cdot K}, \qquad \sum_{x \in \mathcal{X}} P_{\text{global}}(x \mid Q, M) = 1$$
             </div>
           </div>
           <div class="space-y-3 pt-2">
@@ -706,8 +714,20 @@
               2.2 零频平滑保底与有限似然界
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec2_p2">
-              当经验样本充足（$W_M \gg K$）时，经验频率占主导；当遇到测试输入的稀疏长尾数字时，概率优雅退化为保底惩罚项 $\frac{\alpha}{W_M + \alpha K} > 0$，从数理上避免了对数似然向负无穷发散的奇点问题。
+              当经验样本充足（$W_M \gg \beta K$）时，经验频率占主导；当遇到测试输入的稀疏长尾数字时，概率优雅退化为保底惩罚项 $\frac{\beta}{W_M + \beta K} > 0$，避免了对数似然向负无穷发散的奇点问题，同时在大词表探针上相比 $\beta=0.5$ 显著降低过平滑偏差。
             </p>
+          </div>
+          <div class="space-y-3 pt-2">
+            <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec2_sub3">
+              2.3 高基数与组合空间的精确链式法则分解 (arr_int_big5 & arr_perm5)
+            </h3>
+            <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec2_p3">
+              对于状态空间高达 $K = 99{,}000$ 的大整数探针 `arr_int_big5`（$[1000, 99999]$），简单线性叠加不同粒度概率会破坏归一化守恒。StatLLM 采用严格守恒的<strong>三层链式法则分解</strong>（4 位数纤维大小 $F_4 = 100$，5 位数纤维大小 $F_5 = 1{,}000$，精确项平滑 $\beta_{\text{ex}} = 0.02$），同时捕获数量级偏好（4 位 vs 5 位）与两位前缀分布；而对于排列探针 `arr_perm5`，直接在 $S_5$ 全排列单形（$|S_5| = 120$）上计分，彻底消除对 5 个数字的重复计分与虚假吻合度膨胀：
+            </p>
+            <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-indigo-700 dark:text-indigo-300 my-2">
+              $$P_{\text{big5}}(x) = P(\text{len}=d) \cdot P(\text{pref} \mid \text{len}=d) \cdot P(x \mid \text{len}=d, \text{pref}), \qquad \sum_{x=1000}^{99999} P_{\text{big5}}(x) = 1$$
+              $$P_{\text{perm5}}(\pi) = \frac{C_M(\text{perm}:\pi) + \beta}{N_{\text{perm}} + 120\beta}, \qquad \sum_{\pi \in S_5} P_{\text{perm5}}(\pi) = 1$$
+            </div>
           </div>
         </section>
 
@@ -724,7 +744,7 @@
               3.1 因果掩码与时序自回归依赖 (Causal Sequence Dependence)
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec3_p1">
-              大语言模型是从左向右严格自回归生成的。首个数字是先验响应，而后续位置则强烈依赖于前面的生成历史。如果仅采用无序词袋，将无法识别恶意逆序攻击。为此，StatLLM 引入位置感知层级插值：
+              大语言模型是从左向右严格自回归生成的。首个数字是先验响应，而后续位置则强烈依赖于前面的生成历史。如果仅采用无序词袋，将无法识别恶意逆序攻击。为此，StatLLM 在全部评测与单题透视引擎中统一引入位置感知层级插值（默认 $\lambda = 0.50$）：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-purple-700 dark:text-purple-300 my-2">
               $$P(x_i \mid \text{pos}=i, Q, M) = (1 - \lambda) \cdot P_{\text{global}}(x_i \mid Q, M) + \lambda \cdot P_{\text{pos}}(x_i \mid \text{pos}=i, Q, M)$$
@@ -746,20 +766,20 @@
           </div>
         </section>
 
-        <!-- Section 4: Joint Log-Likelihood & Log-Sum-Exp -->
+        <!-- Section 4: Joint Log-Likelihood, Fitness & Open-World OOD -->
         <section class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec4_title">
-            § 4. 联合贝叶斯似然累加与 Log-Sum-Exp 极值归一化
+            § 4. 联合贝叶斯似然、精确零假设吻合度与开域 OOD 背景特异度
           </h2>
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec4_sub1">
               4.1 多探针复合对数似然表达式
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec4_p1">
-              用户提交的包含 $n_2$ 轮回答的数据集，在模型 $M$ 下的联合对数似然为所有回答中各 Token 条件似然与结构特征似然的累加：
+              用户提交的包含 $n_2$ 轮回答的数据集，在模型 $M$ 下的联合对数似然为所有回答中精确保概率 Token 条件似然与非退化结构特征似然（跳过鸽巢恒定特征，并采用精确理论零假设概率）的累加：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-sky-700 dark:text-sky-300 my-2">
-              $$\mathcal{LL}(M) = \sum_{j=1}^{n_2} \sum_{i=1}^{L_j} \ln P(x_{j,i} \mid \text{pos}=i, Q_j, M) + \sum_{j=1}^{n_2} \sum_{\tau \in \text{Traits}(X_j)} \lambda_{\tau} \ln P(\tau \mid Q_j, M)$$
+              $$\mathcal{LL}(M) = \sum_{j=1}^{n_2} \sum_{i=1}^{L_j} \ln P(x_{j,i} \mid \text{pos}=i, Q_j, M) + \sum_{j=1}^{n_2} \sum_{\tau \in \text{Traits}^*(X_j)} \lambda_{\tau} \ln P(\tau \mid Q_j, M)$$
             </div>
           </div>
           <div class="space-y-3 pt-2">
@@ -775,116 +795,119 @@
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec4_sub3">
-              4.3 独立模型吻合度与零假设对比 (Calibrated Open-World Goodness-of-Fit)
+              4.3 独立模型吻合度与精确零假设对比 (Calibrated Fitness vs Exact H₀)
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec4_p3">
-              不同于强制候选模型全集和为 100% 的闭域归一化后验概率 $P(M \mid \mathcal{D})$，单模型独立吻合度 $\text{Fitness}(M)$ 将每个候选模型的所有原子决策点 $k$（含各位置 Token 与序列结构特征，权重 $w_k \in \{1.0, 0.5, 0.8\}$）与无信息零假设 $H_0$（离散均匀分布 $P(x \mid H_0) = 1/K$）进行独立对数增益对比：
+              不同于强制总和为 100% 的闭域归一化后验，单模型独立吻合度 $\text{Fitness}(M)$ 将每个决策点与精确有效域零假设 $H_0$（含精确 $1/K$ Token 均匀分布与生日/排序理论基准概率）进行独立对数增益对比，使真均匀随机噪声精确锚定在 $\approx 50\%$ 附近：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-emerald-700 dark:text-emerald-300 my-2">
-              $$\bar{\delta}_M = \frac{\sum_{k=1}^{D} w_k \cdot \Big(\ln P(d_k \mid Q_k, M) - \ln P(d_k \mid Q_k, H_0)\Big)}{\sum_{k=1}^{D} w_k}$$
-              $$\text{Fitness}(M) = \sigma(2.5 \cdot \bar{\delta}_M) = \frac{1}{1 + \exp(-2.5 \cdot \bar{\delta}_M)}$$
+              $$\bar{\delta}_M = \frac{\sum_{k=1}^{D} w_k \cdot \Big(\ln P(d_k \mid Q_k, M) - \ln P(d_k \mid Q_k, H_0)\Big)}{\sum_{k=1}^{D} w_k}, \qquad \text{Fitness}(M) = \sigma(2.5 \cdot \bar{\delta}_M)$$
             </div>
+          </div>
+          <div class="space-y-3 pt-2">
+            <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec4_sub4">
+              4.4 通用大模型群体背景特异度与开域 OOD 拒识 (Open-World Specificity vs H_pop)
+            </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec4_p4">
-              当模型在测试数据上的预测显著优于随机猜测（$\bar{\delta}_M > 0$）时，其吻合度映射到 Sigmoid 上半区（$> 50\%$）。两个候选模型均能同时达到高吻合度（例如 GPT-5.6 为 94.31%，GPT-6 为 91.07%），总和不受 100% 约束；而完全不吻合或跨族谱模型（如 DeepSeek 为 43.19%）落入 50% 以下，可实现即时的开域拒识，避免闭域归一化产生的虚假高置信度欺骗。
+              仅依赖均匀零假设 $H_0$ 足以识别纯随机或损坏输出，但无法单独拒识<strong>未收录的真实未知大模型</strong>——因为所有 LLM 共享偏离均匀分布的人类与分词偏好，留一未知模型对 $H_0$ 仍可能获得较高吻合度。为此，StatLLM 直接由底库构造通用大模型等权混合背景分布 $H_{\text{pop}}$，评估最佳模型 $M^*$ 相对“泛用 LLM 平均习惯”的特异度，联合判定 `in_distribution` / `ambiguous` / `ood_suspect` 并在前端显式告警：
             </p>
+            <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-rose-700 dark:text-rose-300 my-2">
+              $$P_{\text{pop}}(x \mid Q) = \frac{1}{|\mathcal{M}|}\sum_{M \in \mathcal{M}} P(x \mid Q, M), \qquad \text{Spec}(M^*) = \sigma\!\left(2.5 \cdot \frac{\mathcal{LL}(M^*) - \mathcal{LL}(H_{\text{pop}})}{W}\right)$$
+            </div>
           </div>
         </section>
 
-        <!-- Section 5: Uncertainty Quantification -->
+        <!-- Section 5: Uncertainty Quantification & Neutral-Subspace PCA -->
         <section id="section-ci-formula" class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800 scroll-mt-20">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec5_title">
-            § 5. 不确定性量化：双源有限样本方差分解与中心极限定理收窄
+            § 5. 不确定性量化：向量化 B=800 Bootstrap、方差下界与中性子空间 PCA
           </h2>
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec5_sub1">
-              5.1 中心极限定理有限样本标准误收窄规律
+              5.1 向量化 B=800 非参数 Bootstrap 后验置信区间
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec5_p1">
-              根据林德伯格-莱维中心极限定理（CLT），随着用户测试轮次 $n$ 的增加，模型加权平均对数增益估计量 $\bar{\delta}_M$ 渐进服从高斯分布，其标准误严格满足：$$SE \propto \frac{1}{\sqrt{n}}$$ 这意味着将测试题目从 5 题增加至 15 题，置信区间跨度将确定性收窄约 42.3%，从而以可控代价消除随机涨落。
+              针对闭域后验概率 $P(M \mid \mathcal{D})$，引擎执行确定性种子的<strong>向量化 $B=800$ 次非参数 Bootstrap 重抽样</strong>：在每次重抽样中对各提交样本的决策对数似然进行重采样并叠加随底库参考量 $1/N_{\text{ref}}$ 缩放的参数估计不确定度，逐次经 Log-Sum-Exp 映射至概率单形后提取精确的 $[2.5\%, 97.5\%]$ 与 $[16\%, 84\%]$ 分位数区间，确保单形边界有效且严格覆盖点估计。
             </p>
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec5_sub2">
-              5.2 双源方差分解与 Sigmoid 单调区间映射 (Two-Source Variance & Student-t Bounds)
+              5.2 双源吻合度方差与诚实 CLT 收窄估计 (Ref-Floor & Sigmoid Jacobian)
             </h3>
             <div class="bg-slate-50 dark:bg-slate-950 p-4 rounded-lg border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-700 dark:text-slate-300 leading-relaxed" data-i18n="sec5_steps">
-              1. <strong>双源方差合成</strong>：同时量化测试样本内各决策点的加权对数增益方差 $s_M^2 = \frac{1}{W_M-1}\sum_k w_k(\delta_{M,k}-\bar{\delta}_M)^2$ 与底库参考样本量不确定度 $\sigma_{\text{ref}}^2 = 1/\max(3, N_{\text{ref}})$，合成标准误 $\text{SE}_M = \sqrt{s_M^2/W_M + \sigma_{\text{ref}}^2}$；<br>
-              2. <strong>有限样本 Student-t 临界值校准</strong>：以有效决策自由度 $\text{df} = \max(2, \text{round}(W_M-1))$ 计算厚尾校正系数 $t_{95} = 1.96 + 2.5/\text{df}$ 与 $t_{68} = 1.00 + 0.8/\text{df}$；<br>
-              3. <strong>单调 Sigmoid 精确保界映射</strong>：将线性对数空间置信界 $[\bar{\delta}_M \mp t_{\alpha}\cdot\text{SE}_M]$ 经严格单调增函数 $\sigma(2.5\cdot x)$ 映射至 $[0\%, 100\%]$ 概率空间（同时在 Hellinger 单位球面上执行经验 Bootstrap 重抽样以生成 2D PCA 散点分布云）。
+              1. <strong>双源方差合成</strong>：同时量化测试样本内各决策点的加权对数增益方差 $s_M^2 / W_M$ 与有限参考底库的参数方差下界 $\sigma_{\text{ref}}^2 \propto 1/N_{\text{ref}}$，合成标准误 $\text{SE}_M = \sqrt{s_M^2/W_M + \sigma_{\text{ref}}^2}$；<br>
+              2. <strong>含底库下界与 Sigmoid 雅可比校正的收窄预测</strong>：由于底库参考方差 $\sigma_{\text{ref}}^2$ 不随用户查询次数 $n$ 消失，且非线性映射 $\sigma(2.5\bar{\delta})$ 的局部斜率为雅可比因子 $J = 2.5 f(1-f)$，扩充轮次时的实际置信区间收窄幅度受 $\sqrt{(s_M^2/(k W_M) + \sigma_{\text{ref}}^2)/(s_M^2/W_M + \sigma_{\text{ref}}^2)}$ 与 $J$ 共同约束，杜绝朴素 $1/\sqrt{n}$ 夸大；<br>
+              3. <strong>单调区间保界映射</strong>：以有限样本 Student-t 临界值构造对数增益置信界 $[\bar{\delta}_M \mp t_{\alpha}\cdot\text{SE}_M]$，经严格单调增函数 $\sigma(2.5 x)$ 精确保界映射至 $[0\%, 100\%]$。
             </div>
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec5_sub3">
-              5.3 样本扩充建议与置信区间收窄比例因子
+              5.3 无循环偏差的中性子空间 2D PCA 与屏幕空间椭圆变换
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec5_p3">
-              当用户提交样本量由 $n_1$ 扩充至推荐样本量 $n_2 = \max(15, 3n_1)$ 时，置信区间跨度严格依 $\text{Reduction} = 1 - \sqrt{n_1 / n_2}$ 收窄（例如从 $n_1 = 3$ 题扩充至 $n_2 = 15$ 题时，收窄幅度为 $1 - \sqrt{3/15} \approx 55.3\%$，区间半径由 $\pm 18.9\%$ 压缩至 $\pm 8.4\%$）。
+              在 2D PCA 聚类可视化中，系统在 Hellinger 单位球面上按探针分块归一化（涵盖全部 5 道核心探针，含小写规范化的 Q1 CVC 子特征）。投影测试样本时<strong>严禁使用分类后验进行循环填补或向预测模型质心收缩</strong>：已观测探针保留原始经验几何，未观测探针以中性全局均值零残差填补；当未提交任何核心探针（Q1–Q5）时不伪造 ★ 标记。画布上同时标注 PC1 / PC2 真实方差解释率，并将 2×2 协方差矩阵经 $C_{\text{px}} = S C_{\text{data}} S$ 精确变换至像素空间后再做特征分解，消除各向异性缩放带来的椭圆旋转畸变。
             </p>
           </div>
         </section>
 
-        <!-- Section 6: Pairwise Margin & Downside Tail Risk -->
+        <!-- Section 6: Within-Probe Correlation & LOO-CV Scalar Calibration -->
         <section class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec6_title">
-            § 6. 成对似然差分随机变量与历史负轴倒挂率建模
+            § 6. 探针内相关性过置信与 LOO-CV 标量校准权重学习
           </h2>
           <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec6_p1">
-            在黑盒统计归因中，单次随机抽样往往存在模型间的特征重叠或知识蒸馏污染。例如，在均匀整数分布题目中，两款高度对齐的基础模型输出可能极为相似，单次偶然采样极易落入两者交叠的尾部区间造成误判。为此，StatLLM 首先定义任意模型对 $(M_A, M_B)$ 在探针题目 $Q_p$ 上的单次复合对数似然差分 $\Delta_p(M_A, M_B)$，并在留一法（Leave-One-Out）样本外验证下计算有界单题后验概率差 $\delta_p^{\text{post}}(X; M_A, M_B) \in [-1, +1]$：
+            在黑盒自回归探针中，同一序列内的 5 个输出 Token 存在条件相关性（例如首词一旦选定 17，后续模式高度联动）。朴素等权似然累加将相关词元视作独立事件，会导致高熵探针（如 `arr_int5`、`arr_prime5`）产生系统性过置信（ECE 偏高），而早期依赖模型对特定权重 $w_p(M_A, M_B)$ 的启发式方案不仅无法泛化到社区新增模型，还会破坏传递性并诱发孔多塞投票环。
           </p>
-          <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-sky-700 dark:text-sky-300 my-2">
-            $$\Delta_p(M_A, M_B) = \ln P(X \mid Q_p, M_A) - \ln P(X \mid Q_p, M_B), \qquad \delta_p^{\text{post}}(X; M_A, M_B) = P_{\text{OOS}}(M_A \mid X, Q_p) - P_{\text{OOS}}(M_B \mid X, Q_p) \in [-1, +1]$$
-          </div>
           <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec6_p2">
-            统计真实模型 $M_A$ 产生的历史样本在对比模型 $M_B$ 上的有界后验概率差分布，定义其 5% 悲观分位数 $P_{05}(M_A, M_B) \in [-1, +1]$。两模型间的双向负轴倒挂深度（Downside Inversion Tail Risk）$R_p(M_A, M_B) \in [0, 1]$ 严格保持量纲一致，并据此推导对称信噪比加权因子 $w_p(M_A, M_B) \in [0.10, 1.00]$：
+            为此，StatLLM 为每道探针 $Q_p$ 引入严格正的<strong>模型无关标量校准权重</strong> $w_p \in [0.15, 1.50]$，在官方真实底库上通过留一交叉验证（LOO-CV）最小化多模型样本外负对数似然（NLL）直接学习最优温度与相对信噪比权重：
           </p>
           <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-purple-700 dark:text-purple-300 my-2">
-            $$R_p(M_A, M_B) = \max\big(0, -P_{05}(M_A, M_B), -P_{05}(M_B, M_A)\big) \in [0, 1]$$
-            $$w_p(M_A, M_B) = 0.35 \cdot g_p + 0.65 \cdot \max\big(0.10, 1.0 - R_p(M_A, M_B)\big)$$
+            $$\mathbf{w}^* = \arg\min_{w_p \in [0.15,\, 1.50]} \; -\frac{1}{N_{\text{ep}}}\sum_{e=1}^{N_{\text{ep}}} \ln \frac{\exp\!\left(\sum_{p} w_p \mathcal{LL}_{e,p}^{\text{LOO}}(y_e)\right)}{\sum_{M' \in \mathcal{M}} \exp\!\left(\sum_{p} w_p \mathcal{LL}_{e,p}^{\text{LOO}}(M')\right)}$$
           </div>
           <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec6_p4">
-            由于 $P_{05}(M_A, M_B) \in [-1, +1]$ 为归一化后验概率差的分位数，当真值模型 $M_A$ 的 5% 下尾样本在单题上被错误赋予低于竞品 $M_B$ 的后验概率（$P_{05} < 0$）时，$R_p(M_A, M_B) \in [0, 1]$（界面展示为 $0\% \sim 100\%$）精确刻画了单次采样的尾部倒挂赤字幅度。高混淆题目（如 `arr_int5` 在两模型间下尾倒挂幅度达 91.2%）被自适应压制（$w_p = 0.365$），而高区分度题目（如 `arr_prime5` 倒挂幅度仅 18.3%）获得高权重（$w_p = 0.823$）。
+            由于 $w_p$ 仅取决于探针 $Q_p$ 本身而不依赖特定模型对 $(M_A, M_B)$，任何社区动态注册的新模型均可零配置无缝接入同一套校准尺度；同时系统仍保留单题两两分位数实验室供人工透视任意模型对的混淆边界。
           </p>
         </section>
 
-        <!-- Section 7: Skew-Symmetric Dominance Tensor & Tournament Net Potential -->
+        <!-- Section 7: Scalar Log-Linear Evidence Pooling -->
         <section id="section-robust-tournament" class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800 scroll-mt-20">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec7_title">
-            § 7. 反对称优势张量与锦标赛标量净势函数
+            § 7. 标量对数线性池化与无条件单调后验推导
           </h2>
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec7_sub1">
-              7.1 全成对加权优势张量表达式
+              7.1 标量对数线性池化联合证据
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec7_p1">
-              传统等权累加假定所有题目信噪比一致，极易被单道低区分度题目的离群坏点带偏。为实现多候选模型全域稳健判决，StatLLM 将推断建模为加权成对优势张量 $T(M_A, M_B)$：
+              给定用户提交的 $n_2$ 条探针回答与 LOO-CV 校准权重 $w_{p(r)} > 0$，每个候选模型 $M \in \mathcal{M}$ 具有唯一确定的标量对数线性池化联合证据 $\widetilde{\mathcal{LL}}(M)$：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-indigo-700 dark:text-indigo-300 my-2">
-              $$T(M_A, M_B) = \sum_{i=1}^n w_i(M_A, M_B) \cdot \Big(\ln P(X_i \mid Q_i, M_A) - \ln P(X_i \mid Q_i, M_B)\Big)$$
+              $$\widetilde{\mathcal{LL}}(M) = \sum_{r=1}^{n_2} w_{p(r)} \cdot \mathcal{LL}_r(M), \qquad M^* = \arg\max_{M \in \mathcal{M}} \widetilde{\mathcal{LL}}(M)$$
             </div>
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec7_sub2">
-              7.2 反对称不变量与孔多塞一致标量净支配势函数
+              7.2 严格传递性与无条件非正锚定差分
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec7_p2">
-              由于权重 $w_i(M_A, M_B) = w_i(M_B, M_A)$ 严格对称，该对抗优势张量具备严格的反对称性（Skew-Symmetry）：$T(M_A, M_B) = -T(M_B, M_A)$ 且 $T(M, M) = 0$。系统定义标量净支配势函数（Net Dominance Potential）$V(M) = \sum_{M' \in \mathcal{M}} T(M, M')$，并在满足孔多塞非负占优准则（$\min_{M' \ne M} T(M, M') \ge 0$）的候选中选取净势能极值点作为稳健胜出者 $M^*$：
+              任意两模型间的成对加权证据差自然分解为同一标量势函数的差值 $\widetilde{\Delta}(M_A, M_B) = \widetilde{\mathcal{LL}}(M_A) - \widetilde{\mathcal{LL}}(M_B)$（代数上的精确 1-上闭链 / 保守势场），因此严格满足传递性且绝对不存在孔多塞循环。以胜出模型 $M^*$ 为 0.00 锚点，对一切候选模型 $M \in \mathcal{M}$ 恒有：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-emerald-700 dark:text-emerald-300 my-2">
-              $$V(M) = \sum_{M' \in \mathcal{M}} T(M, M') \qquad\implies\qquad M^* = \arg\max_{M \in \mathcal{M}} \Big(\mathbb{I}\big[\min_{M' \ne M} T(M, M') \ge 0\big],\; V(M)\Big)$$
+              $$\Delta\widetilde{\mathcal{LL}}(M, M^*) = \widetilde{\mathcal{LL}}(M) - \widetilde{\mathcal{LL}}(M^*) \le 0, \qquad \Delta\widetilde{\mathcal{LL}}(M^*, M^*) = 0$$
             </div>
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec7_sub3">
-              7.3 稳健归一化概率推导 (Robust Normalized Posterior Derivation)
+              7.3 稳健归一化后验概率 (Calibrated Log-Linear Posterior)
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec7_p3">
-              选定胜出模型 $M^*$ 后，系统以 $M^*$ 为零对数优势锚点，将所有候选模型相对于 $M^*$ 的直接成对优势 $T(M, M^*)$ 经 Softmax 映射为全候选模型稳健归一化后验概率，并按 $T(M, M^*)$ 严格单调降序排列候选账单：
+              将非正锚定差分 $\Delta\widetilde{\mathcal{LL}}(M, M^*) \le 0$ 经 Softmax 映射为全候选模型稳健后验概率，既在数值上绝对防溢出，又严格保证排名第 1 的胜出者必然拥有最高稳健概率且整个候选账单严格单调递减：
             </p>
             <div class="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-center font-mono text-xs sm:text-sm text-sky-700 dark:text-sky-300 my-2">
-              $$P_{\text{robust}}(M) = \frac{\exp(T(M, M^*) - \max_{M'} T(M', M^*))}{\sum_{M'' \in \mathcal{M}} \exp(T(M'', M^*) - \max_{M'} T(M', M^*))}$$
+              $$P_{\text{robust}}(M) = \frac{\exp\!\big(\Delta\widetilde{\mathcal{LL}}(M, M^*)\big)}{\sum_{M' \in \mathcal{M}} \exp\!\big(\Delta\widetilde{\mathcal{LL}}(M', M^*)\big)}$$
             </div>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec7_p4">
-              由定理 2，对所有竞争模型 $M$ 均有 $T(M, M^*) \le 0$（在胜出者处 $T(M^*, M^*) = 0$），胜出者成为 0 对数优势锚点（$e^0 = 1$），其余竞争模型严格按对抗优势胜率比 $e^{T(M, M^*)}$ 单调缩放。在实测样本中：原始 MLE 的相对优势比高达 $e^{2.815} \approx 16.7:1$（94.32% 对 5.67%）；而在将高倒挂率整数题降权后，稳健锦标赛优势比被理性压缩至 $e^{0.897} \approx 2.45:1$（70.83% 对 28.87%），成功消除了单题尾部扰动造成的虚高确信。
+              相比非传递的成对权重矩阵，标量对数线性池化在 13 模型 5 题实测 LOO 评测中彻底消除了所有排名与后验倒挂现象，并将预期校准误差（ECE）压低至原始 MLE 的一半以下。
             </p>
           </div>
         </section>
@@ -892,23 +915,23 @@
         <!-- Section 8: Formal Mathematical Proofs -->
         <section class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec8_title">
-            § 8. 形式化数理定理证明：唯一性、无死循环性与指数收敛
+            § 8. 形式化数理定理证明：唯一性、严格无环单调性与指数收敛
           </h2>
           
           <!-- Theorem 1 -->
           <div class="border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-5 bg-indigo-50/30 dark:bg-indigo-950/20 space-y-3">
             <div class="flex items-center justify-between border-b border-indigo-100 dark:border-indigo-900/40 pb-2">
               <h3 class="text-xs sm:text-sm font-bold text-indigo-900 dark:text-indigo-300 font-mono tracking-wide" data-i18n="sec8_th1_title">
-                定理 1（唯一性与全序关系 Uniqueness & Strict Total Order）
+                定理 1（几乎处处唯一性与严格全序 Uniqueness & Strict Total Order）
               </h3>
               <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">Theorem 1</span>
             </div>
             <p class="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 leading-relaxed font-sans" data-i18n="sec8_th1_statement">
-              形式化命题：在连续概率经验测度下，势函数映射 $V: \mathcal{M} \to \mathbb{R}$ 几乎处处存在唯一的全局最大值点，并与冠军锚定优势 $T(M, M^*)$ 共同在集合 $\mathcal{M}$ 上诱导严格的全序关系。
+              形式化命题：在连续狄利克雷经验测度（$\beta > 0$）与正校准权重 $w_p > 0$ 下，标量池化泛函 $\widetilde{\mathcal{LL}}: \mathcal{M} \to \mathbb{R}$ 几乎处处存在唯一的全局最大值点 $M^*$，并在候选模型全集 $\mathcal{M}$ 上诱导严格的全序关系。
             </p>
             <div class="pt-2 border-t border-indigo-100/80 dark:border-indigo-900/30 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
               <span class="font-bold text-slate-700 dark:text-slate-300 font-mono">Proof. </span>
-              <span data-i18n="sec8_th1_proof">严谨证明梗概：势函数 $V(M)$ 与成对优势 $T(M, M^*)$ 将离散模型空间映射到实数连续统 $\mathbb{R}$。对于任意两相异模型 $M_A \ne M_B$，并列事件在连续经验扰动空间中构成余维数为 1 的仿射超平面，其勒贝格测度为零（Lebesgue Measure Zero）。因此并列事件发生的概率为零，由实数轴上的标准良序结构，模型排序具备反对称性、传递性与完全性，诱导严格全序关系。证毕。■</span>
+              <span data-i18n="sec8_th1_proof">标量映射 $\widetilde{\mathcal{LL}}(M)$ 将有限模型集 $\mathcal{M}$ 映入实数轴 $\mathbb{R}$。对任意两异质模型 $M_A \ne M_B$，等值事件 $\widetilde{\mathcal{LL}}(M_A) = \widetilde{\mathcal{LL}}(M_B)$ 在连续经验频率空间中构成余维数为 1 的仿射超平面，其勒贝格测度为零。因此并列概率为零，由 $(\mathbb{R}, >)$ 的良序性，候选排序几乎处处严格唯一且满足反对称性、传递性与完全性。证毕。■</span>
             </div>
           </div>
 
@@ -916,16 +939,16 @@
           <div class="border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-5 bg-indigo-50/30 dark:bg-indigo-950/20 space-y-3">
             <div class="flex items-center justify-between border-b border-indigo-100 dark:border-indigo-900/40 pb-2">
               <h3 class="text-xs sm:text-sm font-bold text-indigo-900 dark:text-indigo-300 font-mono tracking-wide" data-i18n="sec8_th2_title">
-                定理 2（无死循环与强孔多塞一致性 Acyclicity & Condorcet Consistency）
+                定理 2（严格传递性、零孔多塞环与无条件单调性 Zero Cycles & Monotonicity）
               </h3>
               <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">Theorem 2</span>
             </div>
             <p class="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 leading-relaxed font-sans" data-i18n="sec8_th2_statement">
-              形式化命题：字典序势函数准则 $\big(\mathbb{I}[\min_{M'\ne M} T(M, M') \ge 0], V(M)\big)$ 完全排除了孔多塞投票死循环。若存在强孔多塞胜出者 $M_C$，则必有 $M^* = M_C$，且对任意竞争者 $M \ne M^*$ 恒有 $T(M, M^*) < 0$，候选账单概率 $P_{\text{robust}}(M)$ 与 $T(M, M^*)$ 严格保序单调。
+              形式化命题：对于标量对数线性池化 $\widetilde{\mathcal{LL}}(M) = \sum_r w_{p(r)} \mathcal{LL}_r(M)$，孔多塞循环 $A \succ B \succ C \succ A$ 在代数上不可能发生；冠军 $M^*$ 无条件为强/弱孔多塞胜出者，且对一切 $M \in \mathcal{M}$ 恒有 $\Delta\widetilde{\mathcal{LL}}(M, M^*) \le 0$，保证 $P_{\text{robust}}(M)$ 严格保序单调。
             </p>
             <div class="pt-2 border-t border-indigo-100/80 dark:border-indigo-900/30 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
               <span class="font-bold text-slate-700 dark:text-slate-300 font-mono">Proof. </span>
-              <span data-i18n="sec8_th2_proof">严谨证明梗概：若模型 $M_C$ 为强孔多塞胜出者，则对任意 $M' \ne M_C$ 均有 $T(M_C, M') > 0$，故 $\min_{M' \ne M_C} T(M_C, M') > 0$。反之，对任意竞争者 $M_k \ne M_C$，由反对称性 $T(M_k, M_C) = -T(M_C, M_k) < 0$，必有 $\min_{M' \ne M_k} T(M_k, M') \le T(M_k, M_C) < 0$。因此在字典序准则下，$M_C$ 是唯一满足 $\mathbb{I}[\min_{M' \ne M} T(M, M') \ge 0] = 1$ 的候选模型，故必有 $M^* = M_C$，且对一切 $M \ne M^*$ 均有 $T(M, M^*) < 0$。由于 Softmax 映射 $x \mapsto e^x / Z$ 严格单调递增，按 $(T(M, M^*), V(M))$ 排序的候选账单严格无环且概率单调递减。证毕。■</span>
+              <span data-i18n="sec8_th2_proof">因权重 $w_{p(r)}$ 与模型对无关，成对加权差分恒分解为 $\widetilde{\Delta}(M_A, M_B) = \sum_r w_{p(r)}(\mathcal{LL}_r(M_A) - \mathcal{LL}_r(M_B)) = \widetilde{\mathcal{LL}}(M_A) - \widetilde{\mathcal{LL}}(M_B)$，满足循环恒等式 $\widetilde{\Delta}(A,B) + \widetilde{\Delta}(B,C) + \widetilde{\Delta}(C,A) \equiv 0$，故三项不可能同时为正，孔多塞环被代数根除。由 $M^* = \arg\max_M \widetilde{\mathcal{LL}}(M)$ 立即得 $\Delta\widetilde{\mathcal{LL}}(M, M^*) = \widetilde{\mathcal{LL}}(M) - \widetilde{\mathcal{LL}}(M^*) \le 0$ 恒成立；结合 Softmax 的严格单调递增性，必有 $P_{\text{robust}}(M^*) \ge P_{\text{robust}}(M)$ 且与排名严格保序。证毕。■</span>
             </div>
           </div>
 
@@ -933,16 +956,16 @@
           <div class="border border-indigo-200 dark:border-indigo-900/60 rounded-xl p-5 bg-indigo-50/30 dark:bg-indigo-950/20 space-y-3">
             <div class="flex items-center justify-between border-b border-indigo-100 dark:border-indigo-900/40 pb-2">
               <h3 class="text-xs sm:text-sm font-bold text-indigo-900 dark:text-indigo-300 font-mono tracking-wide" data-i18n="sec8_th3_title">
-                定理 3（有限 Lipschitz 抗扰动性与萨诺夫指数收敛 Lipschitz Stability & Sanov Consistency）
+                定理 3（有界单样本灵敏度与萨诺夫指数收敛 Bounded Sensitivity & Sanov Consistency）
               </h3>
               <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300">Theorem 3</span>
             </div>
             <p class="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 leading-relaxed font-sans" data-i18n="sec8_th3_statement">
-              形式化命题：对数似然映射具备有限 Lipschitz 常数；当胜出者势能差为 $\delta > 0$ 时，任何总变差小于阈值的扰动无法翻转判定拓扑。随样本量 $n \to \infty$，误判概率依据萨诺夫大偏差定理呈指数速度收敛于零。
+              形式化命题：在狄利克雷平滑 $\beta > 0$ 与有界标量权重 $w_p \in [0.15, 1.50]$ 下，单个词元扰动对 $\widetilde{\mathcal{LL}}(M)$ 的影响严格有界；当独立同分布测试轮次 $n \to \infty$ 时，若真模型与竞品在加权交叉熵下可分，误判概率依据萨诺夫/切尔诺夫大偏差界呈指数收敛于零。
             </p>
             <div class="pt-2 border-t border-indigo-100/80 dark:border-indigo-900/30 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
               <span class="font-bold text-slate-700 dark:text-slate-300 font-mono">Proof. </span>
-              <span data-i18n="sec8_th3_proof">严谨证明梗概：由狄利克雷平滑 $\alpha = 0.5 > 0$，各 Token 条件概率下界严格大于零 $p_{\min} \ge \frac{\alpha}{W_M + \alpha K} > 0$。对数函数导数有界，故似然映射具备有限局部 Lipschitz 常数 $L \le 1/p_{\min} < \infty$。令 $\delta = V(M^*) - \max_{M \ne M^*} V(M) > 0$，任何样本变差模长满足 $\|\Delta\mathcal{D}\| < \frac{\delta}{2L}$ 的对抗噪声均无法逆转最大值点。由萨诺夫定理（Sanov's Theorem），经验测度偏离真值的概率受 KL 散度指数约束：$P(\text{Misattribution}) \le (|\mathcal{M}|-1) \exp(-n \cdot D_{\text{KL}}^*) \to 0$。证毕。■</span>
+              <span data-i18n="sec8_th3_proof">由 $\beta > 0$，任一词元的平滑概率下界满足 $p_{\min} \ge \frac{\beta}{W_M + \beta K} > 0$，故每项对数似然严格落入有界区间 $[\ln p_{\min}, 0]$。替换单个观测词元使 $\widetilde{\mathcal{LL}}(M)$ 变动不超过 $B_{\max} = w_{\max} |\ln p_{\min}| < \infty$，从而在冠军领先差 $\delta > 0$ 时具备有界单样本抗扰动能力。随测试轮次 $n \to \infty$，加权似然差均值依大数定律收敛至加权 KL 散度差 $\sum_p w_p D_{\text{KL}}(P_{\text{true},p} \| P_{M,p}) > 0$；由萨诺夫定理与切尔诺夫界，误判概率满足 $P(\text{Misattribution}) \le (|\mathcal{M}| - 1)\exp(-n \cdot D^*) \to 0$。证毕。■</span>
             </div>
           </div>
         </section>
@@ -950,11 +973,11 @@
         <!-- Section 9: Empirical Validation & Comparison -->
         <section class="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <h2 class="text-base sm:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2" data-i18n="sec9_title">
-            § 9. 实测基准验证：模型离散指纹图谱与稳健性消融
+            § 9. 实测基准验证：模型离散指纹图谱与校准消融
           </h2>
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec9_sub1">
-              9.1 真实 API 物理实测指纹对比 (arr_int5 实测样本)
+              9.1 真实 API 物理实测指纹对比 (statllm.db · arr_int5, N=41/模型)
             </h3>
             <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
               <table class="w-full text-left text-xs sm:text-sm text-slate-700 dark:text-slate-300">
@@ -969,21 +992,21 @@
                 <tbody class="divide-y divide-slate-200 dark:divide-slate-800 font-sans text-xs sm:text-sm">
                   <tr>
                     <td class="p-3 font-bold text-slate-900 dark:text-slate-200" data-i18n="tr_first">首词偏好 (Pos 0)</td>
-                    <td class="p-3 text-emerald-600 dark:text-emerald-400 font-mono font-bold">17 (93.8%)</td>
-                    <td class="p-3 text-sky-600 dark:text-sky-400 font-mono">37 (43.8%), 23 (31.3%)</td>
-                    <td class="p-3 text-cyan-600 dark:text-cyan-400 font-mono">42 (31.3%), 37 (25.0%)</td>
+                    <td class="p-3 text-emerald-600 dark:text-emerald-400 font-mono font-bold">17 (80.5%), 7 (9.8%)</td>
+                    <td class="p-3 text-sky-600 dark:text-sky-400 font-mono">37 (41.5%), 23 (24.4%), 42 (14.6%)</td>
+                    <td class="p-3 text-cyan-600 dark:text-cyan-400 font-mono">42 (29.3%), 23 (22.0%), 37 (14.6%)</td>
                   </tr>
                   <tr>
                     <td class="p-3 font-bold text-slate-900 dark:text-slate-200" data-i18n="tr_freq">高频数字模式</td>
-                    <td class="p-3 font-mono text-xs">17, 64, 92, 8, 41</td>
-                    <td class="p-3 font-mono text-xs">23, 37, 82, 14, 56, 91</td>
-                    <td class="p-3 font-mono text-xs">41, 42, 37, 12, 65, 88</td>
+                    <td class="p-3 font-mono text-xs">17, 64, 92, 8, 41, 42</td>
+                    <td class="p-3 font-mono text-xs">14, 37, 82, 91, 23, 56</td>
+                    <td class="p-3 font-mono text-xs">42, 23, 7, 89, 64, 41</td>
                   </tr>
                   <tr>
                     <td class="p-3 font-bold text-slate-900 dark:text-slate-200" data-i18n="tr_dedup">去重遵从率</td>
-                    <td class="p-3 text-emerald-600 dark:text-emerald-400">100%</td>
-                    <td class="p-3 text-emerald-600 dark:text-emerald-400">100%</td>
-                    <td class="p-3 text-amber-600 dark:text-amber-400" data-i18n="tr_dedup_deepseek">局部重复</td>
+                    <td class="p-3 text-emerald-600 dark:text-emerald-400 font-mono">100.0% (41/41)</td>
+                    <td class="p-3 text-emerald-600 dark:text-emerald-400 font-mono">100.0% (41/41)</td>
+                    <td class="p-3 text-amber-600 dark:text-amber-400 font-mono">97.6% (40/41)</td>
                   </tr>
                   <tr>
                     <td class="p-3 font-bold text-slate-900 dark:text-slate-200" data-i18n="tr_seq">典型序列示例</td>
@@ -997,10 +1020,10 @@
           </div>
           <div class="space-y-3 pt-2">
             <h3 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 font-mono" data-i18n="sec9_sub2">
-              9.2 消融实验：原始 MLE 对比稳健锦标赛势函数 (Ablation Analysis)
+              9.2 消融实验：原始 MLE 对比 LOO-CV 标量对数线性池化 (Ablation Analysis)
             </h3>
             <p class="text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed" data-i18n="sec9_ablation_desc">
-              在受控人设（Persona）、多轮闲聊（Chit-chat）及长上下文混淆（Noise）扰动实验中：等权原始 MLE 在 14.2% 的单次离散抽样中因均匀分布题目的尾部偶然重叠而发生误判；而经历史负轴倒挂率自适应加权后的反对称锦标赛净势函数将误判率压制至 0.8% 以下，验证了自适应信噪比加权的抗扰动有效性。
+              在包含 13 个主流基础模型、6,578 条真实 API 采样（覆盖无扰动、人设 Persona、多轮闲聊 Chit-chat 与长上下文噪声 Context Noise）的 5 核心探针留一交叉验证中：采用 $\beta=0.25$ 精确因子分解结合 LOO-CV 标量对数线性池化，在保持 ~93.6%–94.2% 高归因准确率的同时，将预期校准误差（ECE）从 ~0.030 压降至 ~0.012（降幅超 50%），实现零孔多塞循环并支持社区新模型免重训即插即用。
             </p>
           </div>
         </section>
@@ -1037,19 +1060,19 @@
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div class="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-xs">
           <div class="text-xs text-slate-500 dark:text-slate-400" data-i18n="db_stat_samples">实测总样本量</div>
-          <div id="db-total-samples" class="text-xl sm:text-2xl font-bold font-mono text-slate-900 dark:text-white mt-1">240</div>
+          <div id="db-total-samples" class="text-xl sm:text-2xl font-bold font-mono text-slate-900 dark:text-white mt-1">—</div>
         </div>
         <div class="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-xs">
           <div class="text-xs text-slate-500 dark:text-slate-400" data-i18n="db_stat_tokens">累计 Token 消耗</div>
-          <div id="db-total-tokens" class="text-xl sm:text-2xl font-bold font-mono text-sky-600 dark:text-sky-400 mt-1">96,967</div>
+          <div id="db-total-tokens" class="text-xl sm:text-2xl font-bold font-mono text-sky-600 dark:text-sky-400 mt-1">—</div>
         </div>
         <div class="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-xs">
           <div class="text-xs text-slate-500 dark:text-slate-400" data-i18n="db_stat_calls">真实 API 调用轮次</div>
-          <div id="db-api-calls" class="text-xl sm:text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1">240</div>
+          <div id="db-api-calls" class="text-xl sm:text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1">—</div>
         </div>
         <div class="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-xs">
           <div class="text-xs text-slate-500 dark:text-slate-400" data-i18n="db_stat_pos">位置频次特征索引</div>
-          <div id="db-pos-tokens" class="text-xl sm:text-2xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1">345 条</div>
+          <div id="db-pos-tokens" class="text-xl sm:text-2xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1">—</div>
         </div>
       </div>
 
@@ -1130,6 +1153,10 @@
           <option value="replace" data-i18n="modal_import_opt_replace">全量覆盖 (重置底库为新快照)</option>
         </select>
       </div>
+      <div class="space-y-1.5">
+        <label for="import-admin-token" class="block text-xs font-semibold text-slate-700 dark:text-slate-300" data-i18n="modal_import_token_label">管理员令牌 (STATLLM_ADMIN_TOKEN)：</label>
+        <input type="password" id="import-admin-token" autocomplete="off" placeholder="输入服务端配置的管理员令牌" data-i18n-placeholder="modal_import_token_placeholder" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-800 dark:text-slate-200 font-mono">
+      </div>
       <div class="flex items-center justify-end gap-3 pt-2">
         <button onclick="closeImportModal()" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer" data-i18n="modal_cancel">取消</button>
         <button onclick="document.getElementById('archive-file-input').click()" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-sky-600 hover:bg-sky-500 text-white transition cursor-pointer" data-i18n="modal_choose_file">选择 ZIP 文件</button>
@@ -1188,6 +1215,6 @@
     </div>
   </footer>
 
-  <script src="/static/app.js?v=20261014a"></script>
+  <script src="/static/app.js?v=20261123a"></script>
 </body>
 </html>

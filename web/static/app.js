@@ -10,6 +10,39 @@ let currentClusterData = null;
 let currentLang = "zh";
 let cachedStats = null;
 let cachedEvaluationData = null;
+let lastSubmittedRowIds = [];
+let lastSubmittedDomIndices = [];
+let mismatchClickBound = false;
+let matrixHeatmapClickBound = false;
+
+/**
+ * HTML escaping helper to prevent Stored/Reflected XSS in innerHTML templates
+ */
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeColor(color, fallback = "#0284c7") {
+  if (typeof color !== "string") return fallback;
+  const trimmed = color.trim();
+  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed) || /^(?:rgb|hsl)a?\([0-9.,%\s]+\)$/.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+function formatPositionalTokenCount(stats) {
+  if (stats && typeof stats.positional_token_count === "number" && Number.isFinite(stats.positional_token_count)) {
+    return `${stats.positional_token_count.toLocaleString()} ${t("db_pos_unit")}`;
+  }
+  return "—";
+}
 
 // Token display mapping for strict language purity (e.g. discrete colors & RPS in EN)
 const TOKEN_DISPLAY = {
@@ -119,18 +152,17 @@ const I18N = {
     db_badge_suffix: "条真实 API 样本",
     theme_dark: "暗色",
     theme_light: "亮色",
-    lang_btn_text: "EN",
     title_lang_toggle: "切换为英文",
     title_theme_toggle: "切换暗色/亮色主题",
     title_reset_btn: "重置为初始状态",
     title_lambda_help: "查看 Jelinek-Mercer 位置插值数学原理",
-    
-    hero_badge: "大模型统计指纹黑盒归因",
+    dropdown_select_placeholder: "请选择...",
+
     hero_title: "根据回答精准鉴定大模型底座",
-    hero_desc: "基于离散多项分布偏置（Numeric Generation Bias）与指令覆写遵从度，通过向黑盒模型发送 $n_1$ 个标准随机探针并收集 $n_2$ 次回答，构建联合对数似然函数并计算 95% Bootstrap 置信区间。",
-    chip_probes: "✓ 5 组自回归离散探针",
-    chip_jm: "✓ Jelinek-Mercer 位置感知插值",
-    chip_boot: "✓ B=800 非参数 Bootstrap",
+    hero_desc: "基于离散多项分布偏置与指令遵从特征，向黑盒模型发送标准离散探针并结合 LOO-CV 对数线性池化、双基线（$H_0$ 均匀零假设 + $H_{\\text{pop}}$ 通用大模型背景）开域 OOD 诊断与向量化 $B=800$ Bootstrap 后验置信区间实现精准溯源。",
+    chip_probes: "✓ 5 核心 + 7 扩展离散探针",
+    chip_jm: "✓ Jelinek-Mercer 位置插值 + LOO-CV 池化",
+    chip_boot: "✓ B=800 向量化 Bootstrap 后验 CI",
     chip_api: "✓ 严格零合成真实 API 底库",
 
     sub_title: "待测样本输入",
@@ -148,7 +180,6 @@ const I18N = {
     add_record_btn: "添加探针题目与回答",
 
     lambda_label: "位置敏感度权重 λ (Jelinek-Mercer):",
-    lambda_title: "查看 Jelinek-Mercer 位置插值数学原理",
     lambda_0: "0.0 (纯词袋 / 乱序容忍)",
     lambda_5: "0.5 (默认平衡)",
     lambda_1: "1.0 (严格自回归位置)",
@@ -166,29 +197,19 @@ const I18N = {
     modal_submit_contribute: "提交入库",
     eval_btn: "开始判定",
 
-    verdict_title: "原始经验吻合度分析 (Raw MLE)",
-    verdict_flip_hint: "存在倒挂风险 · 最终结论见下方稳健归因",
-    verdict_confirmed_hint: "与稳健归因一致",
-    stat_margin_label: "吻合度优势: ",
-    stat_entropy_label: "不确定性: ",
-    advisory_title: "统计学提示：当前样本量与置信区间范围",
-    advisory_badge: "建议增加测试轮次",
-    advisory_current: "当前题目数: ",
-    advisory_ci_span: "95% 区间半宽: ",
-    advisory_recom: "建议补充至: ",
-    advisory_shrink: "预计收窄",
-    advisory_unit_items: "题",
-    advisory_span_label: "全幅跨度",
-    advisory_sufficient: "评测样本量充足（已提供 {count} 道题目），95% 置信区间高度收敛，统计鉴别具备高信度。",
-    advisory_desc_tpl: "由于当前仅提供了 {count} 道题目的回答，95% 置信区间跨度较宽（±{radius}%）。大模型在单次离散抽样中存在固有随机性；建议增加测试轮次（如每道题测试 2~3 轮，达到 15 条以上样本），置信区间将依 {math_rate} 显著收窄约 {shrink}%（收窄至 ±{newRadius}%），大幅消除不确定度并精准锁定基座模型。",
+    ood_title_suspect: "开域 OOD 警示：疑似未收录模型或异常/随机输出",
+    ood_title_ambiguous: "开域边界提示：归因特异度偏低（存在未收录模型或混杂风险）",
+    ood_fallback_suspect: "当前待测响应与底库已知模型特征存在显著偏离，可能来自尚未收录的未知基座模型、经过强扰动改写或纯随机/损坏文本；请谨慎解读闭域后验排名。",
+    ood_fallback_ambiguous: "最佳候选模型相对通用大模型平均背景的区分优势偏弱，目标可能为未收录同族模型或当前样本轮次偏少，建议补充更多核心探针进一步确认。",
+    ood_metric_fit: "相对均匀零假设吻合度 (Fitness vs H₀)",
+    ood_metric_spec: "相对通用大模型背景特异度 (H_pop)",
+    ood_metric_gain: "相对 H_pop 对数增益",
+
     forest_title: "各模型独立吻合度与置信区间",
-    forest_subtitle: "基于狄利克雷-多项分布零假设评估的单模型独立吻合度与置信区间（独立指标，非归一化，总和不为 100%）",
+    forest_subtitle: "基于狄利克雷-多项分布精确零假设评估的单模型独立吻合度与置信区间（独立指标，非归一化，总和不为 100%）",
     forest_boot: "双层区间: 68% / 95%",
     forest_col_model: "候选模型与独立吻合度",
-    forest_col_ci: "95% 置信区间",
     forest_tooltip_fit: "独立吻合度",
-    forest_tooltip_post: "归一化排他后验",
-    forest_tooltip_ci: "95% 置信区间",
     ci_legend_68: "68% 核心区间",
     ci_legend_95: "95% 置信区间",
     ci_point_tip: "中心估计点",
@@ -201,12 +222,15 @@ const I18N = {
     th_stat_delta_ll: "净对数增益 ΔLL",
     th_stat_se: "标准误 SE",
     th_stat_nref: "底库样本数 N_ref",
+
     pca_title: "二维降维分布图",
-    pca_desc: "散点为各模型经验特征分布云团；★ 星标为当前测试样本。点击或悬浮图例可单选高亮对比。",
+    pca_desc: "散点为各模型经验特征分布云团；★ 星标为当前测试样本的中性子空间投影（无后验循环收缩）。点击或悬浮图例可单选高亮对比。",
     pca_user_point: "★ 当前测试样本",
     pca_legend_all: "全部显示",
     pca_coord_label: "坐标: ",
     pca_samples_label: "样本数: ",
+    pca_null_user_notice: "提示：2D PCA 映射覆盖 5 道核心探针（Q1–Q5）且严格禁止基于分类后验循环伪造坐标。当前提交未包含有效核心探针，因此仅展示底库参考模型分布云团。",
+
     parsed_title: "输入解析明细",
     parsed_desc: "提取的标准离散 Token 列表与合规性状态：",
     th_probe: "题目",
@@ -218,61 +242,46 @@ const I18N = {
     stat_n1_label: "有效探针数: ",
     stat_n2_label: "总回答轮次: ",
     warn_mismatch_title: "输入格式未匹配当前题目警示",
-    warn_mismatch_desc: "第 {row} 行输入无法被题目【{current}】解析（全无效 Token 导致各模型吻合度归零）。系统检测到该内容符合【{suggested}】。",
-    warn_no_match: "未知探针格式",
+    warn_mismatch_desc: "第 {row} 行输入无法被题目【{current}】解析（无效输入会引入异常解析惩罚并显著扭曲归因结果）。系统检测到该内容符合【{suggested}】。",
+    warn_mismatch_desc_nosug: "第 {row} 行输入无法被题目【{current}】解析（无效输入会引入异常解析惩罚并显著扭曲归因结果），请检查输入格式是否符合该探针要求。",
     btn_switch_reeval: "一键切换为【{suggested}】并重新判定",
-    robust_title: "稳健统计归因与竞态诊断",
-    robust_subtitle: "基于历史倒挂率与离散方差的自适应加权归因",
+
+    robust_title: "稳健统计归因与校准诊断",
     robust_view_theory: "查看数理推导",
-    robust_badge_flipped: "稳健加权修正了判定",
-    robust_badge_confirmed: "稳健判定与基准高度一致",
-    robust_card_raw_title: "原始最大似然基准 (Raw MLE)",
-    robust_card_raw_sub: "等权似然累加，对单次离群扰动敏感",
-    robust_card_raw_tag: "等权基准",
-    robust_card_robust_title: "稳健自适应判定 (Robust)",
-    robust_card_robust_sub: "抗扰动加权后基座模型与置信度",
-    robust_card_robust_tag: "加权推断",
-    robust_card_runner_up: "次优竞争: {model} ({prob})",
-    robust_col_title: "稳健自适应判定 (Robust · 归一化)",
-    robust_col_sub: "抗涨落加权后验概率 (各候选模型总和 Σ=100%)",
+    robust_badge_flipped: "校准加权修正了判定",
+    robust_badge_confirmed: "稳健判定与基准一致",
+    robust_method_llp: "LOO-CV 标量对数线性池化 (无环单调)",
+    robust_col_title: "稳健校准判定 (Robust · 归一化)",
+    robust_col_sub: "LOO-CV 标量对数线性池化后验概率 (总和 Σ=100%)",
     robust_raw_col_title: "原始经验判定 (Raw · 归一化)",
-    robust_raw_col_sub: "等权似然 Log-Sum-Exp 归一化后验 (各候选模型总和 Σ=100%)",
-    robust_comp_title: "竞态模型与题目偏向诊断",
-    robust_breakdown_title: "头号竞争模型成对对抗与稳定性深度明细",
+    robust_raw_col_sub: "等权似然 Log-Sum-Exp 归一化后验 (总和 Σ=100%)",
+    robust_breakdown_title: "头号竞争模型逐题支持与权重明细",
     robust_th_seq: "序号",
     robust_th_probe_id: "题目 ID",
-    robust_th_probe: "测试题目",
     robust_th_favored: "支持偏向 (ΔLL)",
-    robust_th_gstab: "全局稳定性 (≥0)",
-    robust_th_cstab: "对抗稳定性 (≥0)",
-    robust_th_downside: "历史倒挂率 (<0)",
-    robust_th_weight: "稳健权重 w",
+    robust_th_downside: "历史下尾赤字 (<0)",
+    robust_th_weight: "校准权重 w",
     robust_th_tier: "信噪比评级",
     robust_tier_high: "高稳定性",
     robust_tier_mod: "中等稳定性",
     robust_tier_vol: "存在涨落风险",
-    robust_multi_title: "全候选模型成对加权对数似然差分账单",
-    robust_multi_desc: "以胜出基准为 0.00，展示所有竞争模型在各题上的专属成对加权差分 (Δ ln L ≤ 0)",
-    robust_th_rank: "排名",
+    robust_multi_title: "全候选模型校准对数似然差分账单",
     robust_th_model: "候选模型",
     robust_th_prob: "稳健概率 (归一化)",
-    robust_th_raw_prob: "原始概率 (归一化)",
     robust_th_delta_ll: "加权差分 Δ ln L",
-    robust_th_probes_contrib: "逐题成对贡献 (w × Δ ln L)",
-    robust_anchor_tag: "胜出基准",
     advisory_short_tip: "提示：建议增加测试轮次以进一步收窄置信区间并提升鉴别确定度。",
-    advisory_sufficient_tip: "提示：样本量充分（已完成 {count} 轮回答），95% 置信区间已有效收窄。",
+    advisory_sufficient_tip: "提示：样本量充分（已完成 {count} 轮回答），95% 置信区间已有效收敛。",
     advisory_duplicate_tip: "提示：存在重复的数据{rows}，检查是否是真的两次抽样到一样的数据了。否则会影响结果。",
     comp_duplicate: "重复数据",
 
     paper_badge: "StatLLM 数理方法与统计原理",
     paper_license: "开源协议: MIT & CC-BY-SA 4.0",
-    theory_title: "StatLLM: 基于离散数值指纹与反对称锦标赛势函数的黑盒基础模型贝叶斯归因框架",
-    theory_subtitle: "深入阐述系统构建的核心数理基础：离散状态多项似然、Jelinek-Mercer 位置自回归插值、中心极限定理有限样本标准误、历史负轴倒挂率自适应加权与反对称锦标赛净势函数。",
+    theory_title: "StatLLM: 基于离散数值指纹、LOO-CV 对数线性池化与开域 OOD 诊断的黑盒大模型贝叶斯归因框架",
+    theory_subtitle: "深入阐述系统构建的核心数理基础：精确保概率离散因子分解、Jelinek-Mercer 位置自回归插值、向量化 $B=800$ Bootstrap 后验置信区间、双基线（$H_0$ + $H_{\\text{pop}}$）开域 OOD 判别、中性子空间 2D PCA 投影与 LOO-CV 标量对数线性池化。",
     paper_abstract_title: "Abstract / 论文摘要",
-    paper_abstract_content: "大语言模型（LLMs）的广泛商用化伴随着模型伪造、未经声明的知识蒸馏以及闭源 API 逆向套壳等严峻合规与审计挑战。现有归因方法多依赖内部权重、激活状态或输出 Logits，无法适用于纯黑盒闭源服务。本文提出了 StatLLM——一种完全基于黑盒输入的数理统计归因框架。该框架利用自回归 Transformer 在离散数值生成任务中固有的词元切分偏置、伪随机数生成物理熵缺失以及后训练对齐留下的固有数值偏好，通过设计多道离散数学探针构建无偏经验指纹。在推断机制上，本文提出了融合 Jelinek-Mercer 位置插值的狄利克雷平滑条件概率模型，并证明了传统最大似然估计（MLE）在对抗性提示词扰动下的脆弱性；为此，本文进一步构建了基于两两样本外后验边际分位数的负轴倒挂率加权因子，并导出全成对反对称锦标赛优势张量与标量净支配势函数。理论分析与形式化证明表明：该框架诱导的全局归因胜出者几乎处处唯一且确定、代数上严格满足孔多塞一致性并消除投票死循环，同时具备有限 Lipschitz 扰动稳定度与依据萨诺夫定理的样本量指数收敛一致性。基于 6,500+ 条真实 API 采样的基准实验验证了该方法在对抗扰动下的极高归因准确率与鲁棒性。",
+    paper_abstract_content: "大语言模型（LLMs）的广泛商用化伴随着模型伪造、未经声明的知识蒸馏以及闭源 API 逆向套壳等严峻合规与审计挑战。现有归因方法多依赖内部权重、激活状态或输出 Logits，无法适用于纯黑盒闭源服务。本文提出了 StatLLM——一种完全基于黑盒文本响应的数理统计归因框架。该框架利用自回归 Transformer 在离散随机生成任务中固有的分词偏置、伪随机物理熵缺失以及后训练对齐印记，通过 12 道离散数学探针构建无偏经验指纹，并在大整数区间（99,000 态三层链式法则）与 $S_5$ 全排列空间（120 态纯单形）上严格满足柯尔莫哥洛夫概率守恒。在稳健聚合上，本文采用经留一交叉验证（LOO-CV）校准的标量对数线性池化 $\\widetilde{\\mathcal{LL}}(M) = \\sum_p w_p \\mathcal{LL}_p(M)$，从代数上保证严格传递性、彻底消除孔多塞循环并满足无条件单调性 $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$；在不确定性与开域安全上，结合向量化 $B=800$ 非参数 Bootstrap 后验置信区间、含底库方差下界与 Sigmoid 雅可比校正的有限样本收窄估计、以及相对通用大模型混合背景 $H_{\\text{pop}}$ 的开域特异度诊断与无循环收缩的中性子空间 2D PCA 投影，基于 6,578 条真实 API 样本验证了高准确率与强校准稳定性。",
     paper_keywords_title: "关键词 (Keywords):",
-    paper_keywords_content: "黑盒模型归因; 离散数值指纹; 狄利克雷平滑; Jelinek-Mercer 位置插值; 负轴倒挂率; 反对称锦标赛张量; 孔多塞一致性; 有限样本方差分解",
+    paper_keywords_content: "黑盒模型归因; 离散数值指纹; 狄利克雷平滑; Jelinek-Mercer 位置插值; 标量对数线性池化; 向量化 Bootstrap; 开域 OOD 背景特异度; 中性子空间 PCA",
     sec0_title: "§ 0. 数理符号体系与空间定义 (Notation & Mathematical Foundations)",
     sec0_p1: "为保持数理严谨性与符号推导的完备性，本文涉及的核心数学符号、定义域空间及物理意义约定如下表所示：",
     th_not_symbol: "数学符号",
@@ -280,87 +289,96 @@ const I18N = {
     th_not_desc: "数理定义与物理意义",
     not_m_desc: "候选基座基础模型全集，官方基准基数 $M = |\\mathcal{M}| = 13$（支持社区真值动态扩展）。",
     not_q_desc: "标准化离散数学探针题目全集，基数 $P = |\\mathcal{Q}| = 12$（5 道核心高区分度题 + 7 道扩展题）。",
-    not_x_desc: "模型在探针 $Q$ 下自回归生成的长度为 $L$ 的离散数值序列。",
-    not_alpha_desc: "无信息 Jeffreys 先验伪计数平滑常数，取值 $\\alpha = 0.5$。",
-    not_lambda_desc: "Jelinek-Mercer 位置自回归敏感度凸插值权重，$\\lambda \\in [0, 1]$。",
-    not_delta_desc: "单次回答复合对数似然差分 $\\ln P(X \\mid Q_p, M_A) - \\ln P(X \\mid Q_p, M_B)$（单位：nats）。",
-    not_p05_desc: "样本外单题后验概率差 $\\delta_p^{\\text{post}}(X; M_A, M_B) = P_{\\text{OOS}}(M_A \\mid X) - P_{\\text{OOS}}(M_B \\mid X)$ 在真值模型 $M_A$ 下的 5% 悲观分位数。",
-    not_rp_desc: "双向 5% 后验下尾负向赤字幅度 $\\max(0, -P_{05}(M_A,M_B), -P_{05}(M_B,M_A))$（界面以百分比 $[0\\%, 100\\%]$ 呈现）。",
-    not_wp_desc: "对称自适应信噪比加权因子，$w_p(M_A, M_B) \\in [0.10, 1.00]$。",
-    not_t_desc: "加权成对对抗优势张量，满足严格反对称不变量 $T = -T^T$。",
-    not_v_desc: "候选模型标量净支配势函数 $V(M) = \\sum_{M'} T(M, M')$。",
-    not_mstar_desc: "孔多塞一致的全域稳健胜出模型 $M^*$（满足 $\\min_{M'\\ne M^*} T(M^*, M') \\ge 0$ 且最大化 $V(M)$）。",
+    not_x_desc: "模型在探针 $Q$ 下自回归生成的长度为 $L$ 的离散数值或符号序列。",
+    not_beta_desc: "对称狄利克雷先验伪计数平滑常数，默认取值 $\\beta = 0.25$（大词表下兼顾低偏差与零频保底）。",
+    not_lambda_desc: "Jelinek-Mercer 位置自回归敏感度凸插值权重，全局与单题实验室统一默认 $\\lambda = 0.50$。",
+    not_h0_desc: "探针精确有效定义域上的离散均匀分布零假设（如 $P(x \\mid H_0) = 1/K$ 与精确生日/排序特征概率）。",
+    not_hpop_desc: "底库所有已知大模型等权混合的通用大模型群体背景分布 $P_{\\text{pop}}(x) = \\frac{1}{M}\\sum_{m} P(x \\mid Q, M_m)$。",
+    not_fit_desc: "相对均匀零假设 $H_0$ 经 Sigmoid 校准的独立吻合度，$\\text{Fitness}(M) \\in [0\\%, 100\\%]$。",
+    not_spec_desc: "相对通用大模型群体背景 $H_{\\text{pop}}$ 的开域特异度，用于区分已知基座与未收录 OOD 模型。",
+    not_wp_desc: "经留一交叉验证（LOO-CV）最小化样本外 NLL 学得的单题标量校准权重（与候选模型无关）。",
+    not_lltilde_desc: "标量对数线性池化联合证据 $\\widetilde{\\mathcal{LL}}(M) = \\sum_{r=1}^{n_2} w_{p(r)} \\mathcal{LL}_r(M)$。",
+    not_delta_desc: "以冠军模型 $M^*$ 为锚点的标量加权对数似然差 $\\widetilde{\\mathcal{LL}}(M) - \\widetilde{\\mathcal{LL}}(M^*) \\le 0$（无条件非正）。",
+    not_probust_desc: "标量对数线性池化经 Softmax 归一化的稳健后验概率，$\\sum P_{\\text{robust}} = 100\\%$。",
+    not_mstar_desc: "严格传递、无孔多塞环的全局稳健胜出模型 $M^* = \\arg\\max_{M \\in \\mathcal{M}} \\widetilde{\\mathcal{LL}}(M)$。",
+
     sec1_title: "§ 1. 引言：自回归物理熵瓶颈与离散生成偏置",
     sec1_sub1: "1.1 自回归采样中的物理熵源缺失 (Entropy Bottleneck in Sampling)",
-    sec1_p1: "现代主流自回归大语言模型（基于 Decoder-only Transformer 架构）本质上为离散状态马尔可夫链转移模型，在物理底层并不具备真随机数发生器（TRNG）或热噪声熵源。在生成离散序列（例如让其随机输出 5 个 1 到 100 之间的整数）时，模型的生成概率受未归一化 logits 经 Softmax 温度缩放控制：",
+    sec1_p1: "现代主流自回归大语言模型（基于 Decoder-only Transformer 架构）本质上为离散状态条件转移模型，在物理底层并不具备真随机数发生器（TRNG）或热噪声熵源。在生成离散序列（例如让其随机输出 5 个 1 到 100 之间的整数）时，模型的生成概率受未归一化 logits 经 Softmax 温度缩放控制：",
     sec1_sub2: "1.2 分词器诱导偏置与后训练对齐印记 (Tokenization & Alignment Artifacts)",
     sec1_p2: "由于各模型分词器（Tokenizer，如 Byte-Pair Encoding 或 SentencePiece）在数字切分规则上的差异（例如数字 17 是一道独立 Token 还是拆分为 '1' 与 '7'），以及预训练语料中自然数字共现频率差异，叠加强化学习后训练（RLHF / DPO）在安全性上的正则约束，导致各模型在离散数值选择上展现出高度特异且不可抹除的统计吸引子。",
-    sec2_title: "§ 2. 离散多项分布与非信息狄利克雷平滑",
-    sec2_sub1: "2.1 有限离散状态空间上的多项似然",
-    sec2_p1: "设候选模型为 $M \\in \\mathcal{M}$，探针题目为 $Q$，该题目的有限状态空间基数为 $K$（如 1~100 整数的 $K \\approx 102$）。模型 $M$ 在该题目下累计观测到的总加权词频为 $W_M$，特定 Token $x$ 出现的经验频次为 $C_M(x)$。为避免未登录词导致似然计算出现崩溃，引入非信息 Jeffreys 先验平滑参数 $\\alpha = 0.5$：",
+
+    sec2_title: "§ 2. 离散多项分布、狄利克雷平滑与精确保概率因子分解",
+    sec2_sub1: "2.1 精确有效状态空间上的多项似然",
+    sec2_p1: "设候选模型为 $M \\in \\mathcal{M}$，探针题目为 $Q$，该题目的精确有效状态空间基数为 $K$（不含占位无效符，例如 `arr_int5` 为 $K=100$、`arr_letter5` 为 $K=26$、`arr_prime5` 为 $K=25$、`arr_pseudo_cvc5` 为 $K=2{,}205$）。模型 $M$ 在该题目下累计观测到的总加权词频为 $W_M$，特定 Token $x$ 出现的经验频次为 $C_M(x)$。引入对称狄利克雷平滑常数 $\\beta = 0.25$（无参考样本的模型回退为纯均匀分布 $1/K$）：",
     sec2_sub2: "2.2 零频平滑保底与有限似然界",
-    sec2_p2: "当经验样本充足（$W_M \\gg K$）时，经验频率占主导；当遇到测试输入的稀疏长尾数字时，概率优雅退化为保底惩罚项 $\\frac{\\alpha}{W_M + \\alpha K} > 0$，从数理上避免了对数似然向负无穷发散的奇点问题。",
+    sec2_p2: "当经验样本充足（$W_M \\gg \\beta K$）时，经验频率占主导；当遇到测试输入的稀疏长尾数字时，概率优雅退化为保底惩罚项 $\\frac{\\beta}{W_M + \\beta K} > 0$，避免了对数似然向负无穷发散的奇点问题，同时在大词表探针上相比 $\\beta=0.5$ 显著降低过平滑偏差。",
+    sec2_sub3: "2.3 高基数与组合空间的精确链式法则分解 (arr_int_big5 & arr_perm5)",
+    sec2_p3: "对于状态空间高达 $K = 99{,}000$ 的大整数探针 `arr_int_big5`（$[1000, 99999]$），简单线性叠加不同粒度概率会破坏归一化守恒。StatLLM 采用严格守恒的<strong>三层链式法则分解</strong>（4 位数纤维大小 $F_4 = 100$，5 位数纤维大小 $F_5 = 1{,}000$，精确项平滑 $\\beta_{\\text{ex}} = 0.02$），同时捕获数量级偏好（4 位 vs 5 位）与两位前缀分布；而对于排列探针 `arr_perm5`，直接在 $S_5$ 全排列单形（$|S_5| = 120$）上计分，彻底消除对 5 个数字的重复计分与虚假吻合度膨胀：",
+
     sec3_title: "§ 3. 自回归位置时序依赖与 Jelinek-Mercer 层级插值",
     sec3_sub1: "3.1 因果掩码与时序自回归依赖 (Causal Sequence Dependence)",
     sec3_badge: "核心自回归建模",
-    sec3_p1: "大语言模型是从左向右严格自回归生成的。首个数字是先验响应，而后续位置则强烈依赖于前面的生成历史。如果仅采用无序词袋，将无法识别恶意逆序攻击。为此，StatLLM 引入位置感知层级插值：",
+    sec3_p1: "大语言模型是从左向右严格自回归生成的。首个数字是先验响应，而后续位置则强烈依赖于前面的生成历史。如果仅采用无序词袋，将无法识别恶意逆序攻击。为此，StatLLM 在全部评测与单题透视引擎中统一引入位置感知层级插值（默认 $\\lambda = 0.50$）：",
     sec3_l0: "λ = 0.0 (纯词袋模式)",
     sec3_l0_desc: "忽略元素排列顺序，仅统计集合内数字频次，容忍打乱与置换攻击。",
     sec3_l5: "λ = 0.5 (默认平衡模式)",
     sec3_l5_desc: "50% 全局词袋抗稀疏 + 50% 槽位自回归依赖约束，推荐工业最佳平衡。",
     sec3_l1: "λ = 1.0 (纯位置自回归)",
     sec3_l1_desc: "严格约束每个数字出现的具体槽位，对错位给予重度对数惩罚。",
-    sec4_title: "§ 4. 联合贝叶斯似然累加与 Log-Sum-Exp 极值归一化",
+
+    sec4_title: "§ 4. 联合贝叶斯似然、精确零假设吻合度与开域 OOD 背景特异度",
     sec4_sub1: "4.1 多探针复合对数似然表达式",
-    sec4_p1: "用户提交的包含 $n_2$ 轮回答的数据集，在模型 $M$ 下的联合对数似然为所有回答中各 Token 条件似然与结构特征似然的累加：",
+    sec4_p1: "用户提交的包含 $n_2$ 轮回答的数据集，在模型 $M$ 下的联合对数似然为所有回答中精确保概率 Token 条件似然与非退化结构特征似然（跳过鸽巢恒定特征，并采用精确理论零假设概率）的累加：",
     sec4_sub2: "4.2 相对后验概率的数值稳定化归一化 (Closed-World Posterior)",
     sec4_p2: "假定各候选模型无偏的均匀先验，利用 Log-Sum-Exp 极值平移数值稳定化算法归一化相对排他后验概率（各候选模型总和严格约束为 $\\sum P = 100\\%$）：",
-    sec5_title: "§ 5. 不确定性量化：双源有限样本方差分解与中心极限定理收窄",
-    sec5_sub1: "5.1 中心极限定理有限样本标准误收窄规律",
-    sec5_p1: "根据林德伯格-莱维中心极限定理（CLT），随着用户测试轮次 $n$ 的增加，模型加权平均对数增益估计量 $\\bar{\\delta}_M$ 渐进服从高斯分布，其标准误严格满足：$$SE \\propto \\frac{1}{\\sqrt{n}}$$ 这意味着将测试题目从 5 题增加至 15 题，置信区间跨度将确定性收窄约 42.3%，从而以可控代价消除随机涨落。",
-    sec5_sub2: "5.2 双源方差分解与 Sigmoid 单调区间映射 (Two-Source Variance & Student-t Bounds)",
-    sec5_steps: "1. <strong>双源方差合成</strong>：同时量化测试样本内各决策点的加权对数增益方差 $s_M^2 = \\frac{1}{W_M-1}\\sum_k w_k(\\delta_{M,k}-\\bar{\\delta}_M)^2$ 与底库参考样本量不确定度 $\\sigma_{\\text{ref}}^2 = 1/\\max(3, N_{\\text{ref}})$，合成标准误 $\\text{SE}_M = \\sqrt{s_M^2/W_M + \\sigma_{\\text{ref}}^2}$；<br>2. <strong>有限样本 Student-t 临界值校准</strong>：以有效决策自由度 $\\text{df} = \\max(2, \\text{round}(W_M-1))$ 计算厚尾校正系数 $t_{95} = 1.96 + 2.5/\\text{df}$ 与 $t_{68} = 1.00 + 0.8/\\text{df}$；<br>3. <strong>单调 Sigmoid 精确保界映射</strong>：将线性对数空间置信界 $[\\bar{\\delta}_M \\mp t_{\\alpha}\\cdot\\text{SE}_M]$ 经严格单调增函数 $\\sigma(2.5\\cdot x)$ 映射至 $[0\\%, 100\\%]$ 概率空间（同时在 Hellinger 单位球面上执行经验 Bootstrap 重抽样以生成 2D PCA 散点分布云）。",
-    sec6_title: "§ 6. 成对似然差分随机变量与历史负轴倒挂率建模",
-    sec6_p1: "在黑盒统计归因中，单次随机抽样往往存在模型间的特征重叠或知识蒸馏污染。例如，在均匀整数分布题目中，两款高度对齐的基础模型输出可能极为相似，单次偶然采样极易落入两者交叠的尾部区间造成误判。为此，StatLLM 首先定义任意模型对 $(M_A, M_B)$ 在探针题目 $Q_p$ 上的单次复合对数似然差分 $\\Delta_p(M_A, M_B)$，并在留一法（Leave-One-Out）样本外验证下计算有界单题后验概率差 $\\delta_p^{\\text{post}}(X; M_A, M_B) \\in [-1, +1]$：",
-    sec6_p2: "统计真实模型 $M_A$ 产生的历史样本在对比模型 $M_B$ 上的有界后验概率差分布，定义其 5% 悲观分位数 $P_{05}(M_A, M_B) \\in [-1, +1]$。两模型间的双向负轴倒挂深度（Downside Inversion Tail Risk）$R_p(M_A, M_B) \\in [0, 1]$ 严格保持量纲一致，并据此推导对称信噪比加权因子 $w_p(M_A, M_B) \\in [0.10, 1.00]$：",
-    sec6_p3: "其中 $g_p$ 为题目全局判别稳定性。该权重自适应压制高混淆题目的噪声影响，放大高信噪比探针的区分度。",
-    sec7_title: "§ 7. 反对称优势张量与锦标赛标量净势函数",
-    sec7_p1: "传统等权累加假定所有题目信噪比一致，极易被单道低区分度题目的离群坏点带偏。为实现多候选模型全域稳健判决，StatLLM 将推断建模为加权成对优势张量 $T(M_A, M_B)$：",
-    sec7_p2: "由于权重 $w_i(M_A, M_B) = w_i(M_B, M_A)$ 严格对称，该对抗优势张量具备严格的反对称性（Skew-Symmetry）：$T(M_A, M_B) = -T(M_B, M_A)$ 且 $T(M, M) = 0$。系统定义标量净支配势函数（Net Dominance Potential）$V(M) = \\sum_{M' \\in \\mathcal{M}} T(M, M')$，并在满足孔多塞非负占优准则（$\\min_{M' \\ne M} T(M, M') \\ge 0$）的候选中选取净势能极值点作为稳健胜出者 $M^*$：",
-    not_h0_desc: "探针题目有限状态空间上的离散均匀分布零假设 ($P(x \\mid H_0) = 1/K$)。",
-    not_fit_desc: "基于 Sigmoid 逻辑斯蒂映射校准的开域单模型独立吻合度，$\\text{Fitness}(M) \\in [0\\%, 100\\%]$。",
-    not_probust_desc: "以胜出基准 $M^*$ 为中心锚定的抗涨落加权归一化后验概率，$\\sum P_{\\text{robust}} = 100\\%$。",
-    sec4_sub3: "4.3 独立模型吻合度与零假设对比 (Calibrated Open-World Goodness-of-Fit)",
-    sec4_p3: "不同于强制候选模型全集和为 100% 的闭域归一化后验概率 $P(M \\mid \\mathcal{D})$，单模型独立吻合度 $\\text{Fitness}(M)$ 将每个候选模型的所有原子决策点 $k$（含各位置 Token 与序列结构特征，权重 $w_k \\in \\{1.0, 0.5, 0.8\\}$）与无信息零假设 $H_0$（离散均匀分布 $P(x \\mid H_0) = 1/K$）进行独立对数增益对比：",
-    sec4_p4: "当模型在测试数据上的预测显著优于随机猜测（$\\bar{\\delta}_M > 0$）时，其吻合度映射到 Sigmoid 上半区（$> 50\\%$）。两个候选模型均能同时达到高吻合度（例如 GPT-5.6 为 94.31%，GPT-6 为 91.07%），总和不受 100% 约束；而完全不吻合或跨族谱模型（如 DeepSeek 为 43.19%）落入 50% 以下，可实现即时的开域拒识，避免闭域归一化产生的虚假高置信度欺骗。",
-    sec5_sub3: "5.3 样本扩充建议与置信区间收窄比例因子",
-    sec5_p3: "当用户提交样本量由 $n_1$ 扩充至推荐样本量 $n_2 = \\max(15, 3n_1)$ 时，置信区间跨度严格依 $\\text{Reduction} = 1 - \\sqrt{n_1 / n_2}$ 收窄（例如从 $n_1 = 3$ 题扩充至 $n_2 = 15$ 题时，收窄幅度为 $1 - \\sqrt{3/15} \\approx 55.3\\%$，区间半径由 $\\pm 18.9\\%$ 压缩至 $\\pm 8.4\\%$）。",
-    sec6_p4: "由于 $P_{05}(M_A, M_B) \\in [-1, +1]$ 为归一化后验概率差的分位数，当真值模型 $M_A$ 的 5% 下尾样本在单题上被错误赋予低于竞品 $M_B$ 的后验概率（$P_{05} < 0$）时，$R_p(M_A, M_B) \\in [0, 1]$（界面展示为 $0\\% \\sim 100\\%$）精确刻画了单次采样的尾部倒挂赤字幅度。高混淆题目（如 `arr_int5` 在两模型间下尾倒挂幅度达 91.2%）被自适应压制（$w_p = 0.365$），而高区分度题目（如 `arr_prime5` 倒挂幅度仅 18.3%）获得高权重（$w_p = 0.823$）。",
-    sec7_sub1: "7.1 全成对加权优势张量表达式",
-    sec7_sub2: "7.2 反对称不变量与孔多塞一致标量净支配势函数",
-    sec7_sub3: "7.3 稳健归一化概率推导 (Robust Normalized Posterior Derivation)",
-    sec7_p3: "选定胜出模型 $M^*$ 后，系统以 $M^*$ 为零对数优势锚点，将所有候选模型相对于 $M^*$ 的直接成对优势 $T(M, M^*)$ 经 Softmax 映射为全候选模型稳健归一化后验概率，并按 $T(M, M^*)$ 严格单调降序排列候选账单：",
-    sec7_p4: "由定理 2，对所有竞争模型 $M$ 均有 $T(M, M^*) \\le 0$（在胜出者处 $T(M^*, M^*) = 0$），胜出者成为 0 对数优势锚点（$e^0 = 1$），其余竞争模型严格按对抗优势胜率比 $e^{T(M, M^*)}$ 单调缩放。在实测样本中：原始 MLE 的相对优势比高达 $e^{2.815} \\approx 16.7:1$（94.32% 对 5.67%）；而在将高倒挂率整数题降权后，稳健锦标赛优势比被理性压缩至 $e^{0.897} \\approx 2.45:1$（70.83% 对 28.87%），成功消除了单题尾部扰动造成的虚高确信。",
-    sec8_title: "§ 8. 形式化数理定理证明：唯一性、无死循环性与指数收敛",
-    sec8_th1_title: "定理 1（唯一性与全序关系 Uniqueness & Strict Total Order）",
-    sec8_th1_statement: "形式化命题：在连续概率经验测度下，势函数映射 $V: \\mathcal{M} \\to \\mathbb{R}$ 几乎处处存在唯一的全局最大值点，并与冠军锚定优势 $T(M, M^*)$ 共同在集合 $\\mathcal{M}$ 上诱导严格的全序关系。",
-    sec8_th1_proof: "严谨证明梗概：势函数 $V(M)$ 与成对优势 $T(M, M^*)$ 将离散模型空间映射到实数连续统 $\\mathbb{R}$。对于任意两相异模型 $M_A \\ne M_B$，并列事件在连续经验扰动空间中构成余维数为 1 的仿射超平面，其勒贝格测度为零（Lebesgue Measure Zero）。因此并列事件发生的概率为零，由实数轴上的标准良序结构，模型排序具备反对称性、传递性与完全性，诱导严格全序关系。证毕。■",
-    sec8_th2_title: "定理 2（无死循环与强孔多塞一致性 Acyclicity & Condorcet Consistency）",
-    sec8_th2_statement: "形式化命题：字典序势函数准则 $\\big(\\mathbb{I}[\\min_{M'\\ne M} T(M, M') \\ge 0], V(M)\\big)$ 完全排除了孔多塞投票死循环。若存在强孔多塞胜出者 $M_C$，则必有 $M^* = M_C$，且对任意竞争者 $M \\ne M^*$ 恒有 $T(M, M^*) < 0$，候选账单概率 $P_{\\text{robust}}(M)$ 与 $T(M, M^*)$ 严格保序单调。",
-    sec8_th2_proof: "严谨证明梗概：若模型 $M_C$ 为强孔多塞胜出者，则对任意 $M' \\ne M_C$ 均有 $T(M_C, M') > 0$，故 $\\min_{M' \\ne M_C} T(M_C, M') > 0$。反之，对任意竞争者 $M_k \\ne M_C$，由反对称性 $T(M_k, M_C) = -T(M_C, M_k) < 0$，必有 $\\min_{M' \\ne M_k} T(M_k, M') \\le T(M_k, M_C) < 0$。因此在字典序准则下，$M_C$ 是唯一满足 $\\mathbb{I}[\\min_{M' \\ne M} T(M, M') \\ge 0] = 1$ 的候选模型，故必有 $M^* = M_C$，且对一切 $M \\ne M^*$ 均有 $T(M, M^*) < 0$。由于 Softmax 映射 $x \\mapsto e^x / Z$ 严格单调递增，按 $(T(M, M^*), V(M))$ 排序的候选账单严格无环且概率单调递减。证毕。■",
-    sec8_th3_title: "定理 3（有限 Lipschitz 抗扰动性与萨诺夫指数收敛 Lipschitz Stability & Sanov Consistency）",
-    sec8_th3_statement: "形式化命题：对数似然映射具备有限 Lipschitz 常数；当胜出者势能差为 $\\delta > 0$ 时，任何总变差小于阈值的扰动无法翻转判定拓扑。随样本量 $n \\to \\infty$，误判概率依据萨诺夫大偏差定理呈指数速度收敛于零。",
-    sec8_th3_proof: "严谨证明梗概：由狄利克雷平滑 $\\alpha = 0.5 > 0$，各 Token 条件概率下界严格大于零 $p_{\\min} \\ge \\frac{\\alpha}{W_M + \\alpha K} > 0$。对数函数导数有界，故似然映射具备有限局部 Lipschitz 常数 $L \\le 1/p_{\\min} < \\infty$。令 $\\delta = V(M^*) - \\max_{M \\ne M^*} V(M) > 0$，任何样本变差模长满足 $\\|\\Delta\\mathcal{D}\\| < \\frac{\\delta}{2L}$ 的对抗噪声均无法逆转最大值点。由萨诺夫定理（Sanov's Theorem），经验测度偏离真值的概率受 KL 散度指数约束：$P(\\text{Misattribution}) \\le (|\\mathcal{M}|-1) \\exp(-n \\cdot D_{\\text{KL}}^*) \\to 0$。证毕。■",
-    sec9_title: "§ 9. 实测基准验证：模型离散指纹图谱与稳健性消融",
-    sec9_sub1: "9.1 真实 API 物理实测指纹对比 (arr_int5 实测样本)",
+    sec4_sub3: "4.3 独立模型吻合度与精确零假设对比 (Calibrated Fitness vs Exact H₀)",
+    sec4_p3: "不同于强制总和为 100% 的闭域归一化后验，单模型独立吻合度 $\\text{Fitness}(M)$ 将每个决策点与精确有效域零假设 $H_0$（含精确 $1/K$ Token 均匀分布与生日/排序理论基准概率）进行独立对数增益对比，使真均匀随机噪声精确锚定在 $\\approx 50\\%$ 附近：",
+    sec4_sub4: "4.4 通用大模型群体背景特异度与开域 OOD 拒识 (Open-World Specificity vs H_pop)",
+    sec4_p4: "仅依赖均匀零假设 $H_0$ 足以识别纯随机或损坏输出，但无法单独拒识<strong>未收录的真实未知大模型</strong>——因为所有 LLM 共享偏离均匀分布的人类与分词偏好，留一未知模型对 $H_0$ 仍可能获得较高吻合度。为此，StatLLM 直接由底库构造通用大模型等权混合背景分布 $H_{\\text{pop}}$，评估最佳模型 $M^*$ 相对“泛用 LLM 平均习惯”的特异度，联合判定 `in_distribution` / `ambiguous` / `ood_suspect` 并在前端显式告警：",
+
+    sec5_title: "§ 5. 不确定性量化：向量化 B=800 Bootstrap、方差下界与中性子空间 PCA",
+    sec5_sub1: "5.1 向量化 B=800 非参数 Bootstrap 后验置信区间",
+    sec5_p1: "针对闭域后验概率 $P(M \\mid \\mathcal{D})$，引擎执行确定性种子的<strong>向量化 $B=800$ 次非参数 Bootstrap 重抽样</strong>：在每次重抽样中对各提交样本的决策对数似然进行重采样并叠加随底库参考量 $1/N_{\\text{ref}}$ 缩放的参数估计不确定度，逐次经 Log-Sum-Exp 映射至概率单形后提取精确的 $[2.5\\%, 97.5\\%]$ 与 $[16\\%, 84\\%]$ 分位数区间，确保单形边界有效且严格覆盖点估计。",
+    sec5_sub2: "5.2 双源吻合度方差与诚实 CLT 收窄估计 (Ref-Floor & Sigmoid Jacobian)",
+    sec5_steps: "1. <strong>双源方差合成</strong>：同时量化测试样本内各决策点的加权对数增益方差 $s_M^2 / W_M$ 与有限参考底库的参数方差下界 $\\sigma_{\\text{ref}}^2 \\propto 1/N_{\\text{ref}}$，合成标准误 $\\text{SE}_M = \\sqrt{s_M^2/W_M + \\sigma_{\\text{ref}}^2}$；<br>2. <strong>含底库下界与 Sigmoid 雅可比校正的收窄预测</strong>：由于底库参考方差 $\\sigma_{\\text{ref}}^2$ 不随用户查询次数 $n$ 消失，且非线性映射 $\\sigma(2.5\\bar{\\delta})$ 的局部斜率为雅可比因子 $J = 2.5 f(1-f)$，扩充轮次时的实际置信区间收窄幅度受 $\\sqrt{(s_M^2/(k W_M) + \\sigma_{\\text{ref}}^2)/(s_M^2/W_M + \\sigma_{\\text{ref}}^2)}$ 与 $J$ 共同约束，杜绝朴素 $1/\\sqrt{n}$ 夸大；<br>3. <strong>单调区间保界映射</strong>：以有限样本 Student-t 临界值构造对数增益置信界 $[\\bar{\\delta}_M \\mp t_{\\alpha}\\cdot\\text{SE}_M]$，经严格单调增函数 $\\sigma(2.5 x)$ 精确保界映射至 $[0\\%, 100\\%]$。",
+    sec5_sub3: "5.3 无循环偏差的中性子空间 2D PCA 与屏幕空间椭圆变换",
+    sec5_p3: "在 2D PCA 聚类可视化中，系统在 Hellinger 单位球面上按探针分块归一化（涵盖全部 5 道核心探针，含小写规范化的 Q1 CVC 子特征）。投影测试样本时<strong>严禁使用分类后验进行循环填补或向预测模型质心收缩</strong>：已观测探针保留原始经验几何，未观测探针以中性全局均值零残差填补；当未提交任何核心探针（Q1–Q5）时不伪造 ★ 标记。画布上同时标注 PC1 / PC2 真实方差解释率，并将 2×2 协方差矩阵经 $C_{\\text{px}} = S C_{\\text{data}} S$ 精确变换至像素空间后再做特征分解，消除各向异性缩放带来的椭圆旋转畸变。",
+
+    sec6_title: "§ 6. 探针内相关性过置信与 LOO-CV 标量校准权重学习",
+    sec6_p1: "在黑盒自回归探针中，同一序列内的 5 个输出 Token 存在条件相关性（例如首词一旦选定 17，后续模式高度联动）。朴素等权似然累加将相关词元视作独立事件，会导致高熵探针（如 `arr_int5`、`arr_prime5`）产生系统性过置信（ECE 偏高），而早期依赖模型对特定权重 $w_p(M_A, M_B)$ 的启发式方案不仅无法泛化到社区新增模型，还会破坏传递性并诱发孔多塞投票环。",
+    sec6_p2: "为此，StatLLM 为每道探针 $Q_p$ 引入严格正的<strong>模型无关标量校准权重</strong> $w_p \\in [0.15, 1.50]$，在官方真实底库上通过留一交叉验证（LOO-CV）最小化多模型样本外负对数似然（NLL）直接学习最优温度与相对信噪比权重：",
+    sec6_p4: "由于 $w_p$ 仅取决于探针 $Q_p$ 本身而不依赖特定模型对 $(M_A, M_B)$，任何社区动态注册的新模型均可零配置无缝接入同一套校准尺度；同时系统仍保留单题两两分位数实验室供人工透视任意模型对的混淆边界。",
+
+    sec7_title: "§ 7. 标量对数线性池化与无条件单调后验推导",
+    sec7_sub1: "7.1 标量对数线性池化联合证据",
+    sec7_p1: "给定用户提交的 $n_2$ 条探针回答与 LOO-CV 校准权重 $w_{p(r)} > 0$，每个候选模型 $M \\in \\mathcal{M}$ 具有唯一确定的标量对数线性池化联合证据 $\\widetilde{\\mathcal{LL}}(M)$：",
+    sec7_sub2: "7.2 严格传递性与无条件非正锚定差分",
+    sec7_p2: "任意两模型间的成对加权证据差自然分解为同一标量势函数的差值 $\\widetilde{\\Delta}(M_A, M_B) = \\widetilde{\\mathcal{LL}}(M_A) - \\widetilde{\\mathcal{LL}}(M_B)$（代数上的精确 1-上闭链 / 保守势场），因此严格满足传递性且绝对不存在孔多塞循环。以胜出模型 $M^*$ 为 0.00 锚点，对一切候选模型 $M \\in \\mathcal{M}$ 恒有：",
+    sec7_sub3: "7.3 稳健归一化后验概率 (Calibrated Log-Linear Posterior)",
+    sec7_p3: "将非正锚定差分 $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$ 经 Softmax 映射为全候选模型稳健后验概率，既在数值上绝对防溢出，又严格保证排名第 1 的胜出者必然拥有最高稳健概率且整个候选账单严格单调递减：",
+    sec7_p4: "相比非传递的成对权重矩阵，标量对数线性池化在 13 模型 5 题实测 LOO 评测中彻底消除了所有排名与后验倒挂现象，并将预期校准误差（ECE）压低至原始 MLE 的一半以下。",
+
+    sec8_title: "§ 8. 形式化数理定理证明：唯一性、严格无环单调性与指数收敛",
+    sec8_th1_title: "定理 1（几乎处处唯一性与严格全序 Uniqueness & Strict Total Order）",
+    sec8_th1_statement: "形式化命题：在连续狄利克雷经验测度（$\\beta > 0$）与正校准权重 $w_p > 0$ 下，标量池化泛函 $\\widetilde{\\mathcal{LL}}: \\mathcal{M} \\to \\mathbb{R}$ 几乎处处存在唯一的全局最大值点 $M^*$，并在候选模型全集 $\\mathcal{M}$ 上诱导严格的全序关系。",
+    sec8_th1_proof: "标量映射 $\\widetilde{\\mathcal{LL}}(M)$ 将有限模型集 $\\mathcal{M}$ 映入实数轴 $\\mathbb{R}$。对任意两异质模型 $M_A \\ne M_B$，等值事件 $\\widetilde{\\mathcal{LL}}(M_A) = \\widetilde{\\mathcal{LL}}(M_B)$ 在连续经验频率空间中构成余维数为 1 的仿射超平面，其勒贝格测度为零。因此并列概率为零，由 $(\\mathbb{R}, >)$ 的良序性，候选排序几乎处处严格唯一且满足反对称性、传递性与完全性。证毕。■",
+    sec8_th2_title: "定理 2（严格传递性、零孔多塞环与无条件单调性 Zero Cycles & Monotonicity）",
+    sec8_th2_statement: "形式化命题：对于标量对数线性池化 $\\widetilde{\\mathcal{LL}}(M) = \\sum_r w_{p(r)} \\mathcal{LL}_r(M)$，孔多塞循环 $A \\succ B \\succ C \\succ A$ 在代数上不可能发生；冠军 $M^*$ 无条件为强/弱孔多塞胜出者，且对一切 $M \\in \\mathcal{M}$ 恒有 $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$，保证 $P_{\\text{robust}}(M)$ 严格保序单调。",
+    sec8_th2_proof: "因权重 $w_{p(r)}$ 与模型对无关，成对加权差分恒分解为 $\\widetilde{\\Delta}(M_A, M_B) = \\sum_r w_{p(r)}(\\mathcal{LL}_r(M_A) - \\mathcal{LL}_r(M_B)) = \\widetilde{\\mathcal{LL}}(M_A) - \\widetilde{\\mathcal{LL}}(M_B)$，满足循环恒等式 $\\widetilde{\\Delta}(A,B) + \\widetilde{\\Delta}(B,C) + \\widetilde{\\Delta}(C,A) \\equiv 0$，故三项不可能同时为正，孔多塞环被代数根除。由 $M^* = \\arg\\max_M \\widetilde{\\mathcal{LL}}(M)$ 立即得 $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) = \\widetilde{\\mathcal{LL}}(M) - \\widetilde{\\mathcal{LL}}(M^*) \\le 0$ 恒成立；结合 Softmax 的严格单调递增性，必有 $P_{\\text{robust}}(M^*) \\ge P_{\\text{robust}}(M)$ 且与排名严格保序。证毕。■",
+    sec8_th3_title: "定理 3（有界单样本灵敏度与萨诺夫指数收敛 Bounded Sensitivity & Sanov Consistency）",
+    sec8_th3_statement: "形式化命题：在狄利克雷平滑 $\\beta > 0$ 与有界标量权重 $w_p \\in [0.15, 1.50]$ 下，单个词元扰动对 $\\widetilde{\\mathcal{LL}}(M)$ 的影响严格有界；当独立同分布测试轮次 $n \\to \\infty$ 时，若真模型与竞品在加权交叉熵下可分，误判概率依据萨诺夫/切尔诺夫大偏差界呈指数收敛于零。",
+    sec8_th3_proof: "由 $\\beta > 0$，任一词元的平滑概率下界满足 $p_{\\min} \\ge \\frac{\\beta}{W_M + \\beta K} > 0$，故每项对数似然严格落入有界区间 $[\\ln p_{\\min}, 0]$。替换单个观测词元使 $\\widetilde{\\mathcal{LL}}(M)$ 变动不超过 $B_{\\max} = w_{\\max} |\\ln p_{\\min}| < \\infty$，从而在冠军领先差 $\\delta > 0$ 时具备有界单样本抗扰动能力。随测试轮次 $n \\to \\infty$，加权似然差均值依大数定律收敛至加权 KL 散度差 $\\sum_p w_p D_{\\text{KL}}(P_{\\text{true},p} \\| P_{M,p}) > 0$；由萨诺夫定理与切尔诺夫界，误判概率满足 $P(\\text{Misattribution}) \\le (|\\mathcal{M}| - 1)\\exp(-n \\cdot D^*) \\to 0$。证毕。■",
+
+    sec9_title: "§ 9. 实测基准验证：模型离散指纹图谱与校准消融",
+    sec9_sub1: "9.1 真实 API 物理实测指纹对比 (statllm.db · arr_int5, N=41/模型)",
     th_feat: "特征维度",
     tr_first: "首词偏好 (Pos 0)",
     tr_freq: "高频数字模式",
     tr_dedup: "去重遵从率",
-    tr_dedup_deepseek: "局部重复",
     tr_seq: "典型序列示例",
-    sec9_sub2: "9.2 消融实验：原始 MLE 对比稳健锦标赛势函数 (Ablation Analysis)",
-    sec9_ablation_desc: "在受控人设（Persona）、多轮闲聊（Chit-chat）及长上下文混淆（Noise）扰动实验中：等权原始 MLE 在 14.2% 的单次离散抽样中因均匀分布题目的尾部偶然重叠而发生误判；而经历史负轴倒挂率自适应加权后的反对称锦标赛净势函数将误判率压制至 0.8% 以下，验证了自适应信噪比加权的抗扰动有效性。",
+    sec9_sub2: "9.2 消融实验：原始 MLE 对比 LOO-CV 标量对数线性池化 (Ablation Analysis)",
+    sec9_ablation_desc: "在包含 13 个主流基础模型、6,578 条真实 API 采样（覆盖无扰动、人设 Persona、多轮闲聊 Chit-chat 与长上下文噪声 Context Noise）的 5 核心探针留一交叉验证中：采用 $\\beta=0.25$ 精确因子分解结合 LOO-CV 标量对数线性池化，在保持 ~93.6%–94.2% 高归因准确率的同时，将预期校准误差（ECE）从 ~0.030 压降至 ~0.012（降幅超 50%），实现零孔多塞循环并支持社区新模型免重训即插即用。",
     sec10_title: "§ 10. 参考文献与数理引证 (References & Bibliography)",
     ref1: "[1] Jelinek, F., & Mercer, R. L. (1980). Interpolated estimation of Markov source parameters from sparse data. In <em>Proceedings of the Workshop on Pattern Recognition in Practice</em>, Amsterdam: North-Holland.",
     ref2: "[2] Dirichlet, P. G. L. (1839). Sur une nouvelle méthode pour la détermination des intégrales multiples. <em>Journal de Mathématiques Pures et Appliquées</em>, 4, 164–168.",
@@ -369,12 +387,6 @@ const I18N = {
     ref5: "[5] Efron, B. (1979). Bootstrap methods: Another look at the jackknife. <em>The Annals of Statistics</em>, 7(1), 1–26.",
     ref6: "[6] Shannon, C. E. (1948). A mathematical theory of communication. <em>Bell System Technical Journal</em>, 27(3), 379–423.",
     ref7: "[7] Good, I. J. (1953). The population frequencies of species and the estimation of population parameters. <em>Biometrika</em>, 40(3–4), 237–264.",
-    sec9_th1_title: "定理 1（唯一性与全序关系 Uniqueness & Strict Total Order）",
-    sec9_th1_desc: "由于势函数 $V(M)$ 将有限离散模型集合 $\\mathcal{M}$ 映射到一维实数轴 $\\mathbb{R}$，且不同模型在连续经验分布下的对数似然代数和相等的概率在勒贝格测度上为零（Measure Zero Event），全局极值点 $M^* = \\arg\\max_{M} V(M)$ 几乎处处存在且唯一。实数轴的良序性确立了各模型的严格降序排位。",
-    sec9_th2_title: "定理 2（无死循环与强孔多塞一致性 Acyclicity & Condorcet Consistency）",
-    sec9_th2_desc: "势函数 $V(M) \\in \\mathbb{R}$ 的标量传递性（$V(A) > V(B) \\land V(B) > V(C) \\implies V(A) > V(C)$）从代数结构上彻底排除了社会选择理论中的投票悖论与死循环圈（$A \\succ B \\succ C \\succ A$）。当存在头对头全胜的强孔多塞胜出者时，$M^*$ 严格与之重合。选定胜出者 $M^*$ 后，任意竞争模型 $M \\ne M^*$ 的成对差分必然严格为负：$T(M, M^*) < 0$，保证了展示账单的单调负向完备性。",
-    sec9_th3_title: "定理 3（Lipschitz 扰动抗跌性与萨诺夫指数收敛 Lipschitz Stability & Exponential Consistency）",
-    sec9_th3_desc: "在狄利克雷先验平滑 $\\beta > 0$ 下，Token 条件概率下界严格大于零，保证了似然差分映射具备有限 Lipschitz 常数 $L < \\infty$。胜出者 $M^*$ 与次优模型存在确定性的正势能差 $\\delta = V(M^*) - V(M_{\\text{runner-up}}) > 0$，任何总扰动变动小于 $\\delta / 2$ 的噪声均无法改变判定拓扑。随测试样本量 $n \\to \\infty$，根据大数定律与萨诺夫定理（Sanov's Theorem），误判概率随样本量指数衰减：$P(\\text{Misattribution}) \\le \\exp(-n \\cdot D_{\\text{KL}}) \\to 0$。",
 
     db_title: "实测底库与 Token 消耗透明追踪",
     db_subtitle: "所有数据均来自各模型官方或中转 API 真实调用，严格零合成先验。",
@@ -399,6 +411,8 @@ const I18N = {
     modal_import_mode_label: "导入策略：",
     modal_import_opt_merge: "增量合并 (保留现有，去重导入)",
     modal_import_opt_replace: "全量覆盖 (重置底库为新快照)",
+    modal_import_token_label: "管理员令牌 (STATLLM_ADMIN_TOKEN)：",
+    modal_import_token_placeholder: "输入服务端配置的管理员令牌",
     modal_cancel: "取消",
     modal_choose_file: "选择 ZIP 文件",
     toast_exporting: "正在生成 ZIP 归档包...",
@@ -407,7 +421,6 @@ const I18N = {
     toast_import_fail: "导入失败: ",
     toast_export_fail: "导出失败: ",
 
-    matrix_badge: "单题两两概率优势矩阵与分位数透视",
     matrix_title: "单题辨识力与经验分位数透视实验室",
     matrix_subtitle: "针对单一题目，深入透视全量两两概率优势矩阵、五档经验分位数（P05, P25, P50, P75, P95）与核心盲区混淆对。",
     matrix_select_probe: "探针题目透视选择：",
@@ -439,9 +452,17 @@ const I18N = {
     matrix_live_result_title: "单题诊断结果：",
     matrix_live_pa: "模型 A 瞬时后验: ",
     matrix_live_pb: "模型 B 瞬时后验: ",
+    matrix_live_fit_a: "模型 A 独立吻合度: ",
+    matrix_live_fit_b: "模型 B 独立吻合度: ",
     matrix_live_delta: "瞬时概率差 Δ: ",
+    matrix_live_invalid_warn: "输入未能解析为当前探针的有效数组格式，已中止诊断（请检查格式或切换对应探针）。",
     matrix_table_title: "全量两两概率优势矩阵表",
     matrix_table_desc: "行代表真实生成模型（真值），列代表比较模型。单元格数字为 [中位数 (%) / 胜率 (小数)]。点击任意单元格可快速在上方透视该对模型的五档分位数详情。",
+    matrix_th_corner: "真值 \\ 竞品",
+    matrix_tip_median: "中位数",
+    matrix_tip_winrate: "胜率",
+    matrix_tip_spread50: "50% 散布",
+    matrix_tip_spread90: "90% 散布",
 
     footer_license: "StatLLM 开源项目 · 遵循 MIT 开源协议",
     footer_repo: "GitHub 仓库",
@@ -458,18 +479,17 @@ const I18N = {
     db_badge_suffix: "Real API Samples",
     theme_dark: "Dark",
     theme_light: "Light",
-    lang_btn_text: "ZH",
     title_lang_toggle: "Switch to Chinese",
     title_theme_toggle: "Toggle Dark / Light Theme",
     title_reset_btn: "Reset to default",
     title_lambda_help: "View Jelinek-Mercer mathematical formulation",
-    
-    hero_badge: "BLACK-BOX ATTRIBUTION PIPELINE",
+    dropdown_select_placeholder: "Select...",
+
     hero_title: "Attribution of Foundation LLMs via Statistical Probes",
-    hero_desc: "Leveraging discrete multinomial generation biases and instruction compliance, StatLLM queries black-box models with standard randomized probes, constructs joint log-likelihood functions, and derives 95% non-parametric Bootstrap confidence intervals.",
-    chip_probes: "✓ 5 Autoregressive Discrete Probes",
-    chip_jm: "✓ Jelinek-Mercer Positional Smoothing",
-    chip_boot: "✓ B=800 Non-parametric Bootstrap",
+    hero_desc: "Leveraging discrete multinomial generation biases and instruction compliance, StatLLM evaluates black-box models via LOO-CV calibrated log-linear pooling, dual-baseline ($H_0$ uniform + $H_{\\text{pop}}$ generic LLM) open-world OOD diagnostics, and vectorized $B=800$ Bootstrap posterior confidence intervals.",
+    chip_probes: "✓ 5 Core + 7 Extended Discrete Probes",
+    chip_jm: "✓ Jelinek-Mercer Positional + LOO-CV Pooling",
+    chip_boot: "✓ B=800 Vectorized Bootstrap Posterior CI",
     chip_api: "✓ Zero Synthetic Empirical API DB",
 
     sub_title: "Sample Evaluation Input",
@@ -487,7 +507,6 @@ const I18N = {
     add_record_btn: "Add Probe Record",
 
     lambda_label: "Positional Sensitivity λ (Jelinek-Mercer):",
-    lambda_title: "View Jelinek-Mercer mathematical formulation",
     lambda_0: "0.0 (Bag-of-tokens / Permutation-tolerant)",
     lambda_5: "0.5 (Balanced Default)",
     lambda_1: "1.0 (Strict Autoregressive Positional)",
@@ -505,29 +524,19 @@ const I18N = {
     modal_submit_contribute: "Submit Sample",
     eval_btn: "Run Attribution",
 
-    verdict_title: "Raw Empirical Fitness (MLE)",
-    verdict_flip_hint: "Tail Inversion Risk: See Robust Verdict Below",
-    verdict_confirmed_hint: "Confirmed by Robust Verdict",
-    stat_margin_label: "Fit Margin: ",
-    stat_entropy_label: "Entropy: ",
-    advisory_title: "Statistical Advisory: Sample Size & Confidence Interval Span",
-    advisory_badge: "Additional Rounds Recommended",
-    advisory_current: "Current Samples: ",
-    advisory_ci_span: "95% CI Radius: ",
-    advisory_recom: "Recommended: ",
-    advisory_shrink: "Estimated Reduction",
-    advisory_unit_items: "items",
-    advisory_span_label: "Full Span",
-    advisory_sufficient: "Sufficient sample size ({count} items evaluated); 95% confidence interval is highly converged with strong attribution certainty.",
-    advisory_desc_tpl: "With only {count} sample(s) provided, the 95% confidence interval is relatively wide (span ±{radius}%). LLMs exhibit intrinsic stochasticity in single-shot outputs; submitting additional rounds (e.g. 2–3 runs per probe, ≥15 samples) will shrink the confidence interval by {math_rate} by ~{shrink}% (down to ±{newRadius}%), significantly reducing uncertainty and sharpening model attribution.",
+    ood_title_suspect: "Open-World OOD Alert: Possible Unlisted Model or Random/Corrupted Output",
+    ood_title_ambiguous: "Open-World Boundary Notice: Low Specificity vs Generic LLM Background",
+    ood_fallback_suspect: "The submitted responses deviate significantly from all indexed reference models. The target may be an unlisted/unknown model, heavily perturbed output, or random/corrupted text; interpret closed-world posterior rankings with caution.",
+    ood_fallback_ambiguous: "The top candidate shows weak specificity over the generic pooled-LLM background (H_pop). The target may be an unlisted related model or additional core probe rounds may be required.",
+    ood_metric_fit: "Fitness vs H₀ (Uniform)",
+    ood_metric_spec: "Specificity vs Generic LLM (H_pop)",
+    ood_metric_gain: "ΔLL vs H_pop",
+
     forest_title: "Candidate Model Fitness & Confidence Intervals",
-    forest_subtitle: "Independent model fitness against Dirichlet-multinomial null baseline and CLT confidence intervals (Non-normalized, not summing to 100%)",
+    forest_subtitle: "Independent model fitness against exact Dirichlet-multinomial null baseline and finite-sample confidence intervals (Non-normalized, not summing to 100%)",
     forest_boot: "Dual CI: 68% / 95%",
     forest_col_model: "Candidate Model & Independent Fit",
-    forest_col_ci: "95% Confidence Interval",
     forest_tooltip_fit: "Independent Fitness",
-    forest_tooltip_post: "Normalized Posterior",
-    forest_tooltip_ci: "95% Confidence Interval",
     ci_legend_68: "68% Core Interval",
     ci_legend_95: "95% Confidence Interval",
     ci_point_tip: "Point Estimate",
@@ -540,12 +549,15 @@ const I18N = {
     th_stat_delta_ll: "Net Log Gain ΔLL",
     th_stat_se: "Std Error (SE)",
     th_stat_nref: "Empirical Base (N_ref)",
+
     pca_title: "2D PCA Cluster Projection",
-    pca_desc: "Scatter clouds depict empirical distributions; ★ star marks test sample. Click/hover legend to isolate models.",
+    pca_desc: "Scatter clouds depict empirical distributions; ★ star marks neutral-subspace query projection (no circular posterior shrinkage). Click/hover legend to isolate models.",
     pca_user_point: "★ Current Test Sample",
     pca_legend_all: "Show All",
     pca_coord_label: "Coord: ",
     pca_samples_label: "Samples: ",
+    pca_null_user_notice: "Notice: 2D PCA maps the 5 core probes (Q1–Q5) without circular posterior fabrication. Because no valid core probe (Q1–Q5) was submitted, only the reference model clouds are shown.",
+
     parsed_title: "Parsed Input Records",
     parsed_desc: "Extracted discrete tokens and JSON compliance status:",
     th_probe: "Probe",
@@ -557,48 +569,33 @@ const I18N = {
     stat_n1_label: "Valid Probes: ",
     stat_n2_label: "Total Responses: ",
     warn_mismatch_title: "Probe Input Mismatch Warning",
-    warn_mismatch_desc: "Input in Row {row} failed parsing under [{current}] (invalid tokens cause fitness to drop to near zero). Detected match for [{suggested}].",
-    warn_no_match: "Unknown probe format",
+    warn_mismatch_desc: "Input in Row {row} failed parsing under [{current}] (invalid tokens distort log-likelihoods and bias attribution). Detected match for [{suggested}].",
+    warn_mismatch_desc_nosug: "Input in Row {row} failed parsing under [{current}] (invalid tokens distort log-likelihoods and bias attribution). Please verify that the input matches this probe's expected format.",
     btn_switch_reeval: "Switch to [{suggested}] & Re-evaluate",
-    robust_title: "Robust Statistical Attribution & Diagnostics",
-    robust_subtitle: "Adaptive weighted attribution based on empirical inversion rate and variance",
+
+    robust_title: "Robust Statistical Attribution & Calibration Diagnostics",
     robust_view_theory: "View Theoretical Derivation",
-    robust_badge_flipped: "Robust Weighting Corrected Verdict",
+    robust_badge_flipped: "Calibrated Weighting Adjusted Verdict",
     robust_badge_confirmed: "Robust Verdict Consistent with MLE",
-    robust_card_raw_title: "Raw Maximum Likelihood (MLE)",
-    robust_card_raw_sub: "Equal probe weighting, sensitive to single-sample tail noise",
-    robust_card_raw_tag: "Equal Weights",
-    robust_card_robust_title: "Robust Adaptive Verdict",
-    robust_card_robust_sub: "Base model attribution after outlier-resistant weighting",
-    robust_card_robust_tag: "Adaptive Inference",
-    robust_card_runner_up: "Runner-up: {model} ({prob})",
-    robust_col_title: "Robust Adaptive Verdict (Normalized)",
-    robust_col_sub: "Stability-weighted posterior probability (All candidates sum to Σ=100%)",
+    robust_method_llp: "LOO-CV Scalar Log-Linear Pooling (Acyclic)",
+    robust_col_title: "Calibrated Robust Verdict (Normalized)",
+    robust_col_sub: "LOO-CV scalar log-linear pooled posterior (All candidates sum to Σ=100%)",
     robust_raw_col_title: "Raw Empirical Verdict (Normalized)",
     robust_raw_col_sub: "Equal-weighted Log-Sum-Exp normalized posterior (All candidates sum to Σ=100%)",
-    robust_comp_title: "Competitive Contestant & Probe Bias Diagnostics",
-    robust_breakdown_title: "Top Competitor Head-to-Head & Stability Breakdown",
+    robust_breakdown_title: "Top Competitor Per-Probe Support & Calibration Breakdown",
     robust_th_seq: "#",
     robust_th_probe_id: "Probe ID",
-    robust_th_probe: "Probe",
     robust_th_favored: "Favored Model (ΔLL)",
-    robust_th_gstab: "Global Stability (≥0)",
-    robust_th_cstab: "Contestant Stability (≥0)",
-    robust_th_downside: "Downside Inversion (<0)",
-    robust_th_weight: "Robust Weight w",
+    robust_th_downside: "Downside Deficit (<0)",
+    robust_th_weight: "Calibrated Weight w",
     robust_th_tier: "SNR Tier",
     robust_tier_high: "High Stability",
     robust_tier_mod: "Moderate",
     robust_tier_vol: "Tail Volatility",
-    robust_multi_title: "Full Candidate Pairwise Log-Likelihood Ledger",
-    robust_multi_desc: "Anchored at 0.00 for the champion; displays pairwise weighted delta for all competitors (Δ ln L ≤ 0)",
-    robust_th_rank: "Rank",
+    robust_multi_title: "Full Candidate Calibrated Log-Likelihood Ledger",
     robust_th_model: "Candidate Model",
     robust_th_prob: "Robust Prob (Norm)",
-    robust_th_raw_prob: "Raw Prob (Norm)",
     robust_th_delta_ll: "Weighted Δ ln L",
-    robust_th_probes_contrib: "Per-Probe Contribution (w × Δ ln L)",
-    robust_anchor_tag: "Champion Base",
     advisory_short_tip: "Notice: Additional test rounds recommended to narrow confidence intervals and enhance attribution certainty.",
     advisory_sufficient_tip: "Notice: Sample size sufficient ({count} responses evaluated); 95% confidence interval is well-constrained.",
     advisory_duplicate_tip: "Notice: Duplicate data detected{rows}. Please verify if identical samples were genuinely drawn twice, as duplicates will skew attribution results.",
@@ -606,12 +603,12 @@ const I18N = {
 
     paper_badge: "StatLLM Methodology & Statistical Formulation",
     paper_license: "Open Source: MIT & CC-BY-SA 4.0",
-    theory_title: "StatLLM: A Rigorous Bayesian Framework for Black-Box Foundation Model Attribution via Discrete Numeric Fingerprints and Skew-Symmetric Tournament Potential",
-    theory_subtitle: "In-depth mathematical formulation: categorical Dirichlet smoothing, Jelinek-Mercer positional autoregression, CLT finite-sample standard errors, empirical downside tail risk weighting, and skew-symmetric net dominance potential.",
+    theory_title: "StatLLM: A Rigorous Bayesian Framework for Black-Box Foundation Model Attribution via Discrete Numeric Fingerprints, LOO-CV Log-Linear Pooling, and Open-World OOD Diagnostics",
+    theory_subtitle: "In-depth mathematical formulation: probability-conserving factorizations, Jelinek-Mercer positional autoregression, vectorized $B=800$ Bootstrap posterior CIs, dual-baseline ($H_0$ + $H_{\\text{pop}}$) open-world OOD detection, neutral-subspace 2D PCA, and LOO-CV scalar log-linear pooling.",
     paper_abstract_title: "Abstract",
-    paper_abstract_content: "The widespread commercial deployment of large language models (LLMs) has introduced urgent compliance and provenance challenges, including model spoofing, undisclosed model distillation, and unauthorized API wrapper repackaging. Existing model attribution paradigms rely heavily on internal parameter weights, activation states, or output logprobs, rendering them inapplicable to closed-source black-box APIs. In this paper, we propose StatLLM, an entirely non-intrusive statistical framework for black-box foundation model attribution. StatLLM exploits the intrinsic inductive tokenization biases, lack of physical entropy in autoregressive pseudo-random generation, and persistent numeric preferences resulting from RLHF/DPO alignment to construct empirical model fingerprints via deterministic discrete array probes. We formalize a Dirichlet-smoothed categorical model with Jelinek-Mercer positional interpolation, prove the vulnerability of naive maximum likelihood estimation (MLE) under adversarial tail perturbations, and introduce an empirical downside tail risk weighting metric derived from out-of-sample posterior margin quantiles. We then formulate a skew-symmetric tournament dominance tensor and its Condorcet-consistent scalar net dominance potential function. Theoretical analysis and formal proofs demonstrate that our estimator guarantees almost sure uniqueness and strict total ordering, algebraically eliminates Condorcet voting cycles, and exhibits finite Lipschitz perturbation stability with exponential consistency via Sanov's theorem. Comprehensive experiments across 6,500+ genuine API samples demonstrate high attribution accuracy and robust resistance to prompt noise.",
+    paper_abstract_content: "The widespread commercial deployment of large language models (LLMs) introduces urgent compliance and provenance challenges, including model spoofing, undisclosed distillation, and unauthorized API repackaging. Existing attribution methods often rely on internal weights, hidden activations, or token logprobs, rendering them inapplicable to pure black-box APIs. We present StatLLM, an entirely non-intrusive statistical framework for black-box foundation model attribution. StatLLM exploits intrinsic tokenization biases, lack of physical entropy in autoregressive pseudo-random generation, and RLHF/DPO alignment attractors across 12 discrete mathematical probes, enforcing exact Kolmogorov probability conservation via a 3-level chain-rule factorization over 99,000 states (`arr_int_big5`) and pure $S_5$ permutation scoring over 120 states (`arr_perm5`). For robust multi-probe aggregation, StatLLM replaces non-transitive pairwise heuristics with LOO-CV calibrated scalar log-linear pooling $\\widetilde{\\mathcal{LL}}(M) = \\sum_p w_p \\mathcal{LL}_p(M)$, algebraically guaranteeing strict transitivity, zero Condorcet cycles, unconditional monotonicity $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$, and native generalization to new community models. Uncertainty and open-world safety are quantified through vectorized $B=800$ non-parametric Bootstrap posterior intervals, finite-reference-floor and Sigmoid-Jacobian corrected CLT narrowing, pooled-LLM background specificity ($H_{\\text{pop}}$) alongside $H_0$ Fitness, and neutral-subspace 2D PCA projection free of circular posterior shrinkage. Benchmarks across 6,578 real API samples confirm high attribution accuracy and sharply reduced calibration error.",
     paper_keywords_title: "Keywords:",
-    paper_keywords_content: "Black-Box LLM Attribution; Discrete Numeric Fingerprints; Dirichlet-Multinomial Smoothing; Jelinek-Mercer Positional Interpolation; Downside Inversion Tail Risk; Skew-Symmetric Tournament Tensor; Condorcet Consistency; Finite-Sample Variance Decomposition.",
+    paper_keywords_content: "Black-Box LLM Attribution; Discrete Numeric Fingerprints; Dirichlet-Multinomial Smoothing; Jelinek-Mercer Positional Interpolation; Scalar Log-Linear Pooling; Vectorized Bootstrap; Open-World OOD Specificity; Neutral-Subspace PCA.",
     sec0_title: "§ 0. Mathematical Nomenclature & Space Definitions",
     sec0_p1: "To maintain mathematical rigor and facilitate subsequent proofs, the core notation, domains, and physical meanings are defined as follows:",
     th_not_symbol: "Symbol",
@@ -619,87 +616,96 @@ const I18N = {
     th_not_desc: "Mathematical Definition & Physical Interpretation",
     not_m_desc: "Finite set of candidate foundation models, official baseline cardinality $M = |\\mathcal{M}| = 13$ (extensible via community ground-truth registration).",
     not_q_desc: "Standardized discrete mathematical probe suite, cardinality $P = |\\mathcal{Q}| = 12$ (5 core high-discrimination probes + 7 extended probes).",
-    not_x_desc: "Autoregressively generated discrete numeric sequence of length $L$ under probe $Q$.",
-    not_alpha_desc: "Non-informative Jeffreys prior pseudo-count smoothing constant, set to $\\alpha = 0.5$.",
-    not_lambda_desc: "Jelinek-Mercer positional autoregressive convex interpolation weight, $\\lambda \\in [0, 1]$.",
-    not_delta_desc: "Single-response composite log-likelihood margin $\\ln P(X \\mid Q_p, M_A) - \\ln P(X \\mid Q_p, M_B)$ (in nats).",
-    not_p05_desc: "Empirical 5th percentile of the out-of-sample posterior probability margin $\\delta_p^{\\text{post}}(X; M_A, M_B) = P_{\\text{OOS}}(M_A \\mid X) - P_{\\text{OOS}}(M_B \\mid X) \\in [-1, +1]$ under ground-truth model $M_A$.",
-    not_rp_desc: "Bidirectional 5th-percentile posterior downside deficit $\\max(0, -P_{05}(M_A,M_B), -P_{05}(M_B,M_A)) \\in [0, 1]$ (rendered as $[0\\%, 100\\%]$).",
-    not_wp_desc: "Symmetric adaptive signal-to-noise ratio (SNR) weight factor $w_p(M_A, M_B) \\in [0.10, 1.00]$.",
-    not_t_desc: "Weighted pairwise tournament dominance tensor satisfying skew-symmetry $T = -T^T$.",
-    not_v_desc: "Scalar net dominance potential function $V(M) = \\sum_{M'} T(M, M')$.",
-    not_mstar_desc: "Condorcet-consistent global robust champion $M^*$ (satisfying $\\min_{M'\\ne M^*} T(M^*, M') \\ge 0$ and maximizing $V(M)$).",
+    not_x_desc: "Autoregressively generated discrete numeric or symbolic sequence of length $L$ under probe $Q$.",
+    not_beta_desc: "Symmetric Dirichlet prior pseudo-count smoothing constant, defaulting to $\\beta = 0.25$ (balancing low large-vocab bias and zero-frequency floor).",
+    not_lambda_desc: "Jelinek-Mercer positional autoregressive convex interpolation weight, unified at default $\\lambda = 0.50$ across all labs.",
+    not_h0_desc: "Exact valid-domain discrete uniform null hypothesis ($P(x \\mid H_0) = 1/K$ plus exact birthday/sorting trait baselines).",
+    not_hpop_desc: "Equal-weighted pooled empirical LLM population background distribution $P_{\\text{pop}}(x) = \\frac{1}{M}\\sum_{m} P(x \\mid Q, M_m)$.",
+    not_fit_desc: "Independent open-world goodness-of-fit against exact uniform null $H_0$ calibrated via logistic sigmoid, $\\text{Fitness}(M) \\in [0\\%, 100\\%]$.",
+    not_spec_desc: "Open-world specificity against the generic pooled-LLM background $H_{\\text{pop}}$, distinguishing indexed models from unlisted OOD LLMs.",
+    not_wp_desc: "Model-independent per-probe scalar calibration weight $w_p \\in [0.15, 1.50]$ learned via LOO-CV NLL minimization.",
+    not_lltilde_desc: "Calibrated scalar log-linear pooled evidence $\\widetilde{\\mathcal{LL}}(M) = \\sum_{r=1}^{n_2} w_{p(r)} \\mathcal{LL}_r(M)$.",
+    not_delta_desc: "Champion-anchored calibrated evidence gap $\\widetilde{\\mathcal{LL}}(M) - \\widetilde{\\mathcal{LL}}(M^*) \\le 0$ (unconditionally non-positive).",
+    not_probust_desc: "Calibrated scalar log-linear pooled posterior normalized via Softmax, $\\sum P_{\\text{robust}} = 100\\%$.",
+    not_mstar_desc: "Strictly transitive, cycle-free global robust champion $M^* = \\arg\\max_{M \\in \\mathcal{M}} \\widetilde{\\mathcal{LL}}(M)$.",
+
     sec1_title: "§ 1. Introduction: Autoregressive Entropy Bottleneck & Numeric Biases",
     sec1_sub1: "1.1 Entropy Bottleneck in Autoregressive Sampling",
-    sec1_p1: "Modern autoregressive large language models (Decoder-only Transformers) operate as discrete-state Markov transition machines lacking true random number generators (TRNG) or physical thermal entropy sources. When prompted to generate discrete numeric sequences (e.g., five integers uniformly distributed between 1 and 100), output probabilities are governed by Softmax temperature scaling over unnormalized logits:",
+    sec1_p1: "Modern autoregressive large language models (Decoder-only Transformers) operate as discrete-state conditional transition machines lacking true random number generators (TRNG) or physical thermal entropy sources. When prompted to generate discrete numeric sequences (e.g., five integers uniformly distributed between 1 and 100), output probabilities are governed by Softmax temperature scaling over unnormalized logits:",
     sec1_sub2: "1.2 Tokenizer Inductive Biases & Alignment Artifacts",
     sec1_p2: "Discrepancies in tokenization algorithms (such as Byte-Pair Encoding or SentencePiece splitting two-digit numbers into single vs. composite tokens), combined with pre-training co-occurrence frequencies and safety regularization during reinforcement learning (RLHF / DPO), induce pronounced, indelible discrete statistical attractors unique to each model family.",
-    sec2_title: "§ 2. Categorical Distribution & Non-Informative Dirichlet Smoothing",
-    sec2_sub1: "2.1 Categorical Likelihood on Finite State Space",
-    sec2_p1: "Let candidate model be $M \\in \\mathcal{M}$, probe question be $Q$, and finite state space cardinality be $K$ (e.g., $K \\approx 102$ for integers 1-100). Model $M$ has cumulative weighted frequency $W_M$ and observed frequency $C_M(x)$ for token $x$. To prevent zero-probability collapse on out-of-vocabulary or tail tokens, we incorporate Jeffreys non-informative prior smoothing $\\alpha = 0.5$:",
+
+    sec2_title: "§ 2. Categorical Distribution, Dirichlet Smoothing & Probability-Conserving Factorizations",
+    sec2_sub1: "2.1 Categorical Likelihood on Exact Valid State Spaces",
+    sec2_p1: "Let candidate model be $M \\in \\mathcal{M}$, probe question be $Q$, and exact valid state-space cardinality be $K$ (excluding INVALID placeholders: $K=100$ for `arr_int5`, $K=26$ for `arr_letter5`, $K=25$ for `arr_prime5`, $K=2{,}205$ for `arr_pseudo_cvc5`). Model $M$ has cumulative weighted frequency $W_M$ and observed frequency $C_M(x)$ for token $x$. With symmetric Dirichlet smoothing $\\beta = 0.25$ (zero-sample models fall back cleanly to uniform $1/K$):",
     sec2_sub2: "2.2 Zero-Frequency Regularization & Finite Likelihood Bounds",
-    sec2_p2: "When empirical observations are abundant ($W_M \\gg K$), empirical counts dominate; for sparse tail numbers in test inputs, the probability gracefully falls back to a bounded baseline penalty $\\frac{\\alpha}{W_M + \\alpha K} > 0$, eliminating log-likelihood divergence to negative infinity.",
+    sec2_p2: "When empirical observations are abundant ($W_M \\gg \\beta K$), empirical counts dominate; for sparse tail tokens in test inputs, the probability gracefully falls back to a bounded baseline penalty $\\frac{\\beta}{W_M + \\beta K} > 0$, preventing log-likelihood divergence while substantially reducing large-vocabulary over-smoothing compared to $\\beta=0.5$.",
+    sec2_sub3: "2.3 Exact Chain-Rule & Simplex Factorizations (arr_int_big5 & arr_perm5)",
+    sec2_p3: "For `arr_int_big5` ($[1000, 99999]$, $K = 99{,}000$ states), naive linear mixtures across granularities break normalization. StatLLM uses an exact <strong>3-level chain-rule factorization</strong> (fiber sizes $F_4 = 100$ for 4-digit and $F_5 = 1{,}000$ for 5-digit integers, exact smoothing $\\beta_{\\text{ex}} = 0.02$), capturing both magnitude bias and 2-digit prefix preferences while summing identically to $1.0$. For `arr_perm5`, StatLLM scores directly on the pure $S_5$ permutation simplex ($|S_5| = 120$), eliminating element double-counting and H₀ inflation:",
+
     sec3_title: "§ 3. Autoregressive Positional Structure & Jelinek-Mercer Interpolation",
     sec3_sub1: "3.1 Causal Masking & Sequence Dependence",
     sec3_badge: "Autoregressive Modeling",
-    sec3_p1: "Large language models generate tokens sequentially from left to right. The initial token represents an unconditioned prior, whereas subsequent tokens heavily depend on autoregressive history. A pure bag-of-words model discards sequential structure, rendering it vulnerable to permutation attacks. StatLLM introduces hierarchical Jelinek-Mercer positional interpolation:",
+    sec3_p1: "Large language models generate tokens sequentially from left to right. The initial token represents an unconditioned prior, whereas subsequent tokens heavily depend on autoregressive history. A pure bag-of-words model discards sequential structure, rendering it vulnerable to permutation attacks. StatLLM applies unified hierarchical Jelinek-Mercer positional interpolation (default $\\lambda = 0.50$) across both full and single-probe labs:",
     sec3_l0: "λ = 0.0 (Pure Bag-of-tokens)",
     sec3_l0_desc: "Ignores sequence ordering, aggregating token frequencies across all positions; robust to order shuffling.",
     sec3_l5: "λ = 0.5 (Balanced Default)",
     sec3_l5_desc: "50% Bag-of-tokens smoothing + 50% Positional autoregressive constraint; recommended operational setting.",
     sec3_l1: "λ = 1.0 (Strict Positional)",
     sec3_l1_desc: "Strictly penalizes positional misalignment; enforces exact slot-specific token distributions.",
-    sec4_title: "§ 4. Joint Bayesian Likelihood & Log-Sum-Exp Normalization",
+
+    sec4_title: "§ 4. Joint Bayesian Likelihood, Exact H₀ Fitness & Open-World H_pop Specificity",
     sec4_sub1: "4.1 Multi-Probe Composite Log-Likelihood Formulation",
-    sec4_p1: "For a test evaluation dataset comprising $n_2$ responses, the joint composite log-likelihood under candidate model $M$ aggregates conditional token likelihoods and structural sequence trait likelihoods:",
+    sec4_p1: "For an evaluation set comprising $n_2$ responses, the joint composite log-likelihood under model $M$ aggregates probability-conserving token likelihoods and non-degenerate structural trait likelihoods (omitting pigeonhole-constant traits and benchmarking against exact analytical null probabilities):",
     sec4_sub2: "4.2 Numerically Stable Posterior Normalization (Closed-World Posterior)",
     sec4_p2: "Under a uniform non-informative model prior, normalized posterior probabilities are computed via the Log-Sum-Exp maximum shift algorithm (strictly summing to $\\sum P = 100\\%$ across candidates):",
-    sec5_title: "§ 5. Uncertainty Quantification: Two-Source Finite-Sample Variance & CLT Contraction",
-    sec5_sub1: "5.1 Asymptotic Central Limit Theorem for Standard Error Contraction",
-    sec5_p1: "By the Lindeberg-Levy Central Limit Theorem (CLT), as the number of test queries $n$ increases, the weighted mean log-odds estimator $\\bar{\\delta}_M$ asymptotically converges to a Gaussian distribution with standard error scaling strictly as: $$SE \\propto \\frac{1}{\\sqrt{n}}$$ Increasing test responses from $n=5$ to $n=15$ contracts the 95% confidence interval radius by approximately 42.3%, eliminating empirical uncertainty at modest evaluation cost.",
-    sec5_sub2: "5.2 Two-Source Variance Decomposition & Monotonic Sigmoid Mapping",
-    sec5_steps: "1. <strong>Two-Source Variance Synthesis</strong>: Combine within-sample weighted decision variance $s_M^2 = \\frac{1}{W_M-1}\\sum_k w_k(\\delta_{M,k}-\\bar{\\delta}_M)^2$ and baseline reference sample uncertainty $\\sigma_{\\text{ref}}^2 = 1/\\max(3, N_{\\text{ref}})$ into composite standard error $\\text{SE}_M = \\sqrt{s_M^2/W_M + \\sigma_{\\text{ref}}^2}$;<br>2. <strong>Finite-Sample Student-t Calibration</strong>: Compute heavy-tail critical multipliers $t_{95} = 1.96 + 2.5/\\text{df}$ and $t_{68} = 1.00 + 0.8/\\text{df}$ using effective degrees of freedom $\\text{df} = \\max(2, \\text{round}(W_M-1))$;<br>3. <strong>Exact Monotonic Sigmoid Projection</strong>: Map linear log-odds bounds $[\\bar{\\delta}_M \\mp t_{\\alpha}\\cdot\\text{SE}_M]$ through the strictly increasing logistic function $\\sigma(2.5\\cdot x)$ onto $[0\\%, 100\\%]$ (while empirical Bootstrap resampling on the Hellinger sphere generates the 2D PCA scatter clouds).",
-    sec6_title: "§ 6. Pairwise Margin Random Variable & Downside Inversion Tail Risk",
-    sec6_p1: "In black-box statistical attribution, single-sample discrete responses can exhibit distribution overlap due to model knowledge distillation or broad alignment overlap. Under uniform distribution probes, two aligned models may produce similar outputs, causing single-sample outliers to fall into overlapping tail zones. StatLLM defines the single-response composite log-likelihood difference $\\Delta_p(M_A, M_B)$ and evaluates the bounded Leave-One-Out (OOS) single-probe posterior probability margin $\\delta_p^{\\text{post}}(X; M_A, M_B) \\in [-1, +1]$:",
-    sec6_p2: "Evaluating empirical samples from ground-truth model $M_A$ against competitor $M_B$, we obtain the 5% pessimistic quantile $P_{05}(M_A, M_B) \\in [-1, +1]$ of the bounded posterior margin. The bidirectional downside inversion deficit $R_p(M_A, M_B) \\in [0, 1]$ is dimensionally consistent and yields the symmetric adaptive SNR weight $w_p(M_A, M_B) \\in [0.10, 1.00]$:",
-    sec6_p3: "where $g_p$ denotes global probe discrimination stability. This adaptive weight suppresses noise from ambiguous probes while amplifying decisive high-SNR probes.",
-    sec7_title: "§ 7. Skew-Symmetric Dominance Tensor & Tournament Net Potential",
-    sec7_p1: "Conventional unweighted aggregation implicitly assumes uniform signal-to-noise ratio across all probes, making it vulnerable to single-probe tail outliers. StatLLM formalizes global multi-candidate attribution through a weighted pairwise dominance tensor $T(M_A, M_B)$:",
-    sec7_p2: "Because the weight $w_i(M_A, M_B) = w_i(M_B, M_A)$ is strictly symmetric, the dominance tensor satisfies algebraic skew-symmetry: $T(M_A, M_B) = -T(M_B, M_A)$ and $T(M, M) = 0$. We define the scalar Net Dominance Potential $V(M) = \\sum_{M' \\in \\mathcal{M}} T(M, M')$, selecting the robust champion $M^*$ via Condorcet-consistent potential maximization:",
-    not_h0_desc: "Discrete uniform distribution null hypothesis over probe vocabulary space ($P(x \\mid H_0) = 1/K$).",
-    not_fit_desc: "Open-world independent goodness-of-fit calibrated via logistic sigmoid, $\\text{Fitness}(M) \\in [0\\%, 100\\%]$.",
-    not_probust_desc: "Stability-weighted normalized posterior probability relative to champion $M^*$, $\\sum P_{\\text{robust}} = 100\\%$.",
-    sec4_sub3: "4.3 Calibrated Open-World Goodness-of-Fit (Independent Fitness)",
-    sec4_p3: "Unlike the normalized posterior $P(M \\mid \\mathcal{D})$ which enforces a closed-world competition constraint ($\\sum P = 100\\%$), Independent Fitness $\\text{Fitness}(M)$ evaluates all atomic decisions $k$ (positional tokens and structural traits, with weights $w_k \\in \\{1.0, 0.5, 0.8\\}$) of each candidate model independently against an uninformative null hypothesis $H_0$ (discrete uniform distribution $P(x \\mid H_0) = 1/K$):",
-    sec4_p4: "When a model predicts tokens significantly better than random guessing ($\\bar{\\delta}_M > 0$), its fitness maps into the upper sigmoid region ($> 50\\%$). Both top candidates can achieve high fitness simultaneously (e.g., 94.31% and 91.07%), and their sum has no 100% upper bound. Conversely, an out-of-distribution or mismatched model generates negative net log-odds ($\\bar{\\delta}_M < 0$), falling below 50% (e.g., 43.19%), providing instant open-world rejection without closed-world distortion.",
-    sec5_sub3: "5.3 Sample Expansion Advisory & CLT Contraction Factor",
-    sec5_p3: "When expanding sample size from $n_1$ to the recommended $n_2 = \\max(15, 3n_1)$ responses, the confidence interval span contracts strictly by $\\text{Reduction} = 1 - \\sqrt{n_1 / n_2}$ (e.g., expanding from $n_1 = 3$ to $n_2 = 15$ contracts the CI span by $1 - \\sqrt{3/15} \\approx 55.3\\%$, narrowing the radius from $\\pm 18.9\\%$ to $\\pm 8.4\\%$).",
-    sec6_p4: "Because $P_{05}(M_A, M_B) \\in [-1, +1]$ is the 5th percentile of the bounded out-of-sample posterior margin, when the bottom 5% tail of ground-truth samples from $M_A$ cross over into negative posterior margin ($P_{05} < 0$) against $M_B$, $R_p(M_A, M_B) \\in [0, 1]$ (displayed as $0\\% \\sim 100\\%$) quantifies the exact downside tail deficit. Volatile probes (e.g., `arr_int5` with 91.2% downside deficit) are discounted ($w_p = 0.365$), while high-SNR probes (e.g., `arr_prime5` with 18.3% deficit) are amplified ($w_p = 0.823$).",
-    sec7_sub1: "7.1 Pairwise Weighted Dominance Tensor Formulation",
-    sec7_sub2: "7.2 Skew-Symmetric Invariant & Condorcet-Consistent Net Dominance Potential",
-    sec7_sub3: "7.3 Robust Normalized Posterior Probability Derivation",
-    sec7_p3: "Once the champion $M^*$ is selected, all candidates are anchored against $M^*$ via their head-to-head margin $T(M, M^*)$, mapped to normalized probabilities via Softmax, and ordered monotonically by $T(M, M^*)$:",
-    sec7_p4: "Because $T(M, M^*) \\le 0$ for all competitors (with $T(M^*, M^*) = 0$ at the champion), the champion serves as the 0-log-evidence anchor ($e^0 = 1$), while competitors scale strictly and monotonically by their relative odds $e^{T(M, M^*)}$. In the sample output: Raw MLE produced odds $e^{2.815} \\approx 16.7:1$ (94.32% vs 5.67%); after downweighting the volatile integer probe, the robust odds contracted to $e^{0.897} \\approx 2.45:1$ (70.83% vs 28.87%), preventing false certainty.",
-    sec8_title: "§ 8. Formal Mathematical Proofs: Uniqueness, Acyclicity & Stability",
-    sec8_th1_title: "Theorem 1 (Uniqueness & Strict Total Order)",
-    sec8_th1_statement: "Formal Proposition: Under continuous empirical probability measures with Dirichlet prior $\\alpha > 0$, the potential map $V: \\mathcal{M} \\to \\mathbb{R}$ attains an almost surely unique global maximum, and together with the champion-anchored margin $T(M, M^*)$ induces a strict total ordering over $\\mathcal{M}$.",
-    sec8_th1_proof: "Proof Sketch: The potential function $V(M)$ and pairwise margin $T(M, M^*)$ project the finite model set $\\mathcal{M}$ onto the real continuum $\\mathbb{R}$. For distinct models $M_A \\ne M_B$, the tie-event subspace is an affine hyperplane of codimension 1 with Lebesgue measure zero in the continuous perturbation space. Hence ties occur with probability zero. By the standard total ordering of $(\\mathbb{R}, >)$, $\\mathcal{M}$ inherits antisymmetry, transitivity, and totality, yielding a strict total order. Q.E.D. ■",
-    sec8_th2_title: "Theorem 2 (Acyclicity & Strong Condorcet Consistency)",
-    sec8_th2_statement: "Formal Proposition: The lexicographic tournament criterion $\\big(\\mathbb{I}[\\min_{M'\\ne M} T(M, M') \\ge 0], V(M)\\big)$ strictly eliminates Condorcet voting cycles. If a strong Condorcet winner $M_C$ exists, then $M^* = M_C$, and for all competitors $M \\ne M^*$, $T(M, M^*) < 0$, ensuring strictly monotonic robust posteriors $P_{\\text{robust}}(M)$.",
-    sec8_th2_proof: "Proof Sketch: If $M_C$ is a strong Condorcet winner, then $T(M_C, M') > 0$ for all $M' \\ne M_C$, so $\\min_{M' \\ne M_C} T(M_C, M') > 0$. Conversely, for any competitor $M_k \\ne M_C$, skew-symmetry implies $T(M_k, M_C) = -T(M_C, M_k) < 0$, so $\\min_{M' \\ne M_k} T(M_k, M') \\le T(M_k, M_C) < 0$. Thus $M_C$ is the unique candidate satisfying $\\mathbb{I}[\\min_{M' \\ne M} T(M, M') \\ge 0] = 1$, guaranteeing $M^* = M_C$ and $T(M, M^*) < 0$ for all $M \\ne M^*$. Since Softmax $x \\mapsto e^x / Z$ is strictly increasing, ranking competitors by $(T(M, M^*), V(M))$ is strictly acyclic and monotonically order-preserving. Q.E.D. ■",
-    sec8_th3_title: "Theorem 3 (Lipschitz Stability & Sanov Exponential Consistency)",
-    sec8_th3_statement: "Formal Proposition: The composite log-likelihood difference operator has a finite Lipschitz constant. Given champion margin $\\delta > 0$, any perturbation with total variation below the threshold preserves the attribution topology. As sample size $n \\to \\infty$, misattribution probability decays exponentially by Sanov's theorem.",
-    sec8_th3_proof: "Proof Sketch: By Dirichlet smoothing $\\alpha = 0.5 > 0$, conditional probabilities are bounded strictly away from zero: $p_{\\min} \\ge \\frac{\\alpha}{W_M + \\alpha K} > 0$. The derivative of $\\ln x$ is bounded by $1/p_{\\min} = \\frac{W_M + \\alpha K}{\\alpha} < \\infty$, ensuring a finite Lipschitz constant $L < \\infty$. Let $\\delta = V(M^*) - \\max_{M \\ne M^*} V(M) > 0$. Any adversarial perturbation with total variation norm $\\|\\Delta\\mathcal{D}\\| < \\frac{\\delta}{2L}$ leaves the maximum invariant. By Sanov's theorem from large deviations theory, the empirical measure deviation probability is bounded by KL divergence: $P(\\text{Misattribution}) \\le (|\\mathcal{M}|-1) \\exp(-n \\cdot D_{\\text{KL}}^*) \\to 0$. Q.E.D. ■",
-    sec9_title: "§ 9. Empirical Validation: Empirical Fingerprints & Ablation",
-    sec9_sub1: "9.1 Genuine API Empirical Fingerprint Comparison (arr_int5 Data)",
+    sec4_sub3: "4.3 Independent Fitness against Exact Uniform Null (H₀)",
+    sec4_p3: "Unlike closed-world normalized posteriors ($\\sum P = 100\\%$), Independent Fitness $\\text{Fitness}(M)$ compares every atomic decision against the exact valid-domain uniform null $H_0$ (including exact $1/K$ token probabilities and exact birthday/sorting trait baselines), anchoring true uniform random noise accurately near $\\approx 50\\%$:",
+    sec4_sub4: "4.4 Pooled-LLM Background Specificity & Open-World OOD Rejection (H_pop)",
+    sec4_p4: "Comparing solely against uniform $H_0$ catches random or corrupted inputs, but cannot reject an <strong>unlisted real LLM</strong> because all LLMs share non-uniform biases far from $H_0$. StatLLM therefore constructs an equal-weighted pooled empirical LLM population distribution $H_{\\text{pop}}$ directly from the reference matrix and measures champion specificity over generic LLM habits, classifying queries into `in_distribution`, `ambiguous`, or `ood_suspect` with an explicit UI diagnostic alert:",
+
+    sec5_title: "§ 5. Uncertainty Quantification: Vectorized B=800 Bootstrap, Variance Floor & Neutral PCA",
+    sec5_sub1: "5.1 Vectorized B=800 Non-Parametric Bootstrap Posterior CIs",
+    sec5_p1: "For closed-world posteriors $P(M \\mid \\mathcal{D})$, the engine performs deterministically seeded <strong>vectorized $B=800$ non-parametric Bootstrap resampling</strong>: resampling per-submission decision log-likelihoods while injecting reference-DB parameter uncertainty scaled by $1/N_{\\text{ref}}$, projecting each replicate through Log-Sum-Exp onto the probability simplex, and extracting exact $[2.5\\%, 97.5\\%]$ and $[16\\%, 84\\%]$ intervals with guaranteed simplex validity and point-estimate containment.",
+    sec5_sub2: "5.2 Two-Source Fitness Variance & Honest CLT Narrowing (Ref-Floor & Sigmoid Jacobian)",
+    sec5_steps: "1. <strong>Two-Source Variance Synthesis</strong>: Combine within-query weighted log-gain variance $s_M^2 / W_M$ and the finite reference-database variance floor $\\sigma_{\\text{ref}}^2 \\propto 1/N_{\\text{ref}}$ into composite standard error $\\text{SE}_M = \\sqrt{s_M^2/W_M + \\sigma_{\\text{ref}}^2}$;<br>2. <strong>Ref-Floor & Sigmoid-Jacobian Narrowing Projection</strong>: Because reference variance $\\sigma_{\\text{ref}}^2$ does not vanish as query count $n \\to \\infty$, and the logistic mapping $\\sigma(2.5\\bar{\\delta})$ compresses spans by its local Jacobian $J = 2.5 f(1-f)$, sample-expansion advisories compute honest contraction bounds rather than overstating naive $1/\\sqrt{n}$ shrinkage;<br>3. <strong>Exact Monotonic Sigmoid Bounds</strong>: Finite-sample Student-t log-odds bounds $[\\bar{\\delta}_M \\mp t_{\\alpha}\\cdot\\text{SE}_M]$ are projected through strictly increasing $\\sigma(2.5 x)$ onto $[0\\%, 100\\%]$.",
+    sec5_sub3: "5.3 Neutral-Subspace 2D PCA & Screen-Space Covariance Ellipses",
+    sec5_p3: "In 2D PCA visualization, models are embedded on per-probe-normalized Hellinger blocks across all 5 core probes (including lowercase-normalized Q1 CVC sub-features). User queries are projected <strong>strictly without circular posterior imputation or centroid shrinkage</strong>: observed core probes retain pure empirical geometry while unobserved blocks use neutral grand-mean imputation (zero centered residual), and the ★ marker is omitted with a notice when 0 core probes (Q1–Q5) are submitted. Canvas axes report real PC1/PC2 explained variance ratios, and 2×2 data covariance matrices are transformed into pixel space via $C_{\\text{px}} = S C_{\\text{data}} S$ prior to eigen-decomposition to eliminate anisotropic aspect distortion.",
+
+    sec6_title: "§ 6. Within-Probe Correlation Overconfidence & LOO-CV Scalar Weight Calibration",
+    sec6_p1: "Within a single autoregressive array response, tokens exhibit sequential correlation (e.g., choosing 17 at slot 0 strongly couples subsequent slots). Naive unweighted likelihood summation treats correlated tokens as independent, producing overconfident posteriors (elevated ECE) on high-entropy probes (`arr_int5`, `arr_prime5`). Earlier model-pair-specific weights $w_p(M_A, M_B)$ could not generalize to new community models and violated transitivity, inducing Condorcet cycles.",
+    sec6_p2: "StatLLM instead learns strictly positive, <strong>model-independent scalar calibration weights</strong> $w_p \\in [0.15, 1.50]$ per probe $Q_p$ by minimizing out-of-sample multi-class negative log-likelihood (NLL) via Leave-One-Out Cross-Validation (LOO-CV) over the empirical reference database:",
+    sec6_p4: "Because $w_p$ depends exclusively on probe $Q_p$ and never on model pairs $(M_A, M_B)$, newly registered community models inherit calibrated pooling immediately with zero retraining, while the Single-Probe Lab remains available for pairwise quantile inspection.",
+
+    sec7_title: "§ 7. Scalar Log-Linear Evidence Pooling & Unconditionally Monotonic Posteriors",
+    sec7_sub1: "7.1 Scalar Log-Linear Pooled Evidence",
+    sec7_p1: "Given $n_2$ submitted probe responses and LOO-CV calibrated scalar weights $w_{p(r)} > 0$, each candidate model $M \\in \\mathcal{M}$ receives a single scalar log-linear pooled evidence score $\\widetilde{\\mathcal{LL}}(M)$:",
+    sec7_sub2: "7.2 Strict Transitivity & Unconditionally Non-Positive Champion Gaps",
+    sec7_p2: "Every pairwise weighted margin decomposes identically as a scalar potential difference $\\widetilde{\\Delta}(M_A, M_B) = \\widetilde{\\mathcal{LL}}(M_A) - \\widetilde{\\mathcal{LL}}(M_B)$ (an exact 1-cocycle / conservative potential), guaranteeing strict transitivity and zero Condorcet cycles. Anchored at champion $M^*$ ($0.00$), every competitor $M \\in \\mathcal{M}$ satisfies:",
+    sec7_sub3: "7.3 Calibrated Log-Linear Posterior Derivation",
+    sec7_p3: "Mapping the non-positive champion gaps $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$ through Softmax yields overflow-free calibrated posteriors where the #1 ranked champion unconditionally holds the highest probability and every ledger row is strictly monotonic:",
+    sec7_p4: "Compared to non-transitive pairwise weight matrices, scalar log-linear pooling eliminates all rank-vs-posterior inversions across the 13-model 5-probe LOO benchmark and cuts Expected Calibration Error (ECE) by more than half.",
+
+    sec8_title: "§ 8. Formal Mathematical Proofs: Uniqueness, Acyclic Monotonicity & Consistency",
+    sec8_th1_title: "Theorem 1 (Almost-Sure Uniqueness & Strict Total Order)",
+    sec8_th1_statement: "Formal Proposition: Under continuous empirical Dirichlet measures ($\\beta > 0$) and positive scalar weights $w_p > 0$, the pooled evidence map $\\widetilde{\\mathcal{LL}}: \\mathcal{M} \\to \\mathbb{R}$ attains an almost surely unique global maximum $M^*$ and induces a strict total ordering over $\\mathcal{M}$.",
+    sec8_th1_proof: "The scalar map $\\widetilde{\\mathcal{LL}}(M)$ projects the finite candidate set $\\mathcal{M}$ into $\\mathbb{R}$. For any distinct models $M_A \\ne M_B$, exact equality $\\widetilde{\\mathcal{LL}}(M_A) = \\widetilde{\\mathcal{LL}}(M_B)$ defines an affine hyperplane of codimension 1 with Lebesgue measure zero in continuous empirical frequency space. Hence ties occur with probability zero, and the well-ordering of $(\\mathbb{R}, >)$ endows $\\mathcal{M}$ with antisymmetry, transitivity, and totality almost surely. Q.E.D. ■",
+    sec8_th2_title: "Theorem 2 (Strict Transitivity, Zero Condorcet Cycles & Unconditional Monotonicity)",
+    sec8_th2_statement: "Formal Proposition: Under scalar log-linear pooling $\\widetilde{\\mathcal{LL}}(M) = \\sum_r w_{p(r)} \\mathcal{LL}_r(M)$, Condorcet cycles $A \\succ B \\succ C \\succ A$ are algebraically impossible; $M^*$ is unconditionally a Condorcet winner, $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$ holds for all $M \\in \\mathcal{M}$, and $P_{\\text{robust}}(M)$ is strictly order-preserving.",
+    sec8_th2_proof: "Because $w_{p(r)}$ is independent of model pairs, pairwise weighted differences satisfy the exact 1-cocycle identity $\\widetilde{\\Delta}(M_A, M_B) = \\widetilde{\\mathcal{LL}}(M_A) - \\widetilde{\\mathcal{LL}}(M_B)$, so $\\widetilde{\\Delta}(A,B) + \\widetilde{\\Delta}(B,C) + \\widetilde{\\Delta}(C,A) \\equiv 0$ identically; all three margins cannot be simultaneously positive, ruling out cycles completely. By definition $M^* = \\arg\\max_M \\widetilde{\\mathcal{LL}}(M)$, so $\\Delta\\widetilde{\\mathcal{LL}}(M, M^*) \\le 0$ unconditionally for all $M$, and strict monotonicity of Softmax ensures $P_{\\text{robust}}(M^*) \\ge P_{\\text{robust}}(M)$ matching rank order everywhere. Q.E.D. ■",
+    sec8_th3_title: "Theorem 3 (Bounded Per-Token Sensitivity & Sanov Exponential Consistency)",
+    sec8_th3_statement: "Formal Proposition: With Dirichlet smoothing $\\beta > 0$ and bounded weights $w_p \\in [0.15, 1.50]$, altering a single observed token produces a strictly bounded change in $\\widetilde{\\mathcal{LL}}(M)$. As i.i.d. query rounds $n \\to \\infty$, whenever the true model is separated in weighted cross-entropy, misattribution probability decays exponentially via Sanov/Chernoff bounds.",
+    sec8_th3_proof: "Dirichlet smoothing $\\beta > 0$ ensures every smoothed token probability is bounded below by $p_{\\min} \\ge \\frac{\\beta}{W_M + \\beta K} > 0$, confining each log-likelihood term to $[\\ln p_{\\min}, 0]$. Substituting any single token perturbs $\\widetilde{\\mathcal{LL}}(M)$ by at most $B_{\\max} = w_{\\max} |\\ln p_{\\min}| < \\infty$, guaranteeing bounded single-sample influence whenever champion margin $\\delta > 0$. As $n \\to \\infty$, normalized weighted log-likelihood gaps converge a.s. to weighted KL divergences $\\sum_p w_p D_{\\text{KL}}(P_{\\text{true},p} \\| P_{M,p}) > 0$; by Sanov's theorem and the Chernoff bound, $P(\\text{Misattribution}) \\le (|\\mathcal{M}| - 1)\\exp(-n \\cdot D^*) \\to 0$. Q.E.D. ■",
+
+    sec9_title: "§ 9. Empirical Validation: Empirical Fingerprints & Calibration Ablation",
+    sec9_sub1: "9.1 Genuine API Empirical Fingerprint Comparison (statllm.db · arr_int5, N=41/model)",
     th_feat: "Feature Dimension",
     tr_first: "First Token Preference (Pos 0)",
     tr_freq: "High-frequency Patterns",
     tr_dedup: "Deduplication Compliance",
-    tr_dedup_deepseek: "Local Duplicates",
     tr_seq: "Representative Sequence",
-    sec9_sub2: "9.2 Ablation Study: Raw MLE vs. Robust Tournament Potential",
-    sec9_ablation_desc: "Under controlled persona prompts, chit-chat dialogues, and long-context noise perturbations, unweighted raw MLE misattributes 14.2% of single-query samples due to accidental tail overlap. In contrast, the skew-symmetric tournament potential with downside inversion weighting reduces misattribution below 0.8%, confirming the resilience of adaptive SNR weighting.",
+    sec9_sub2: "9.2 Ablation Study: Raw MLE vs. LOO-CV Scalar Log-Linear Pooling",
+    sec9_ablation_desc: "Across 13 foundation models and 6,578 real API samples (covering clean, persona, chit-chat, and long-context noise perturbations) in 5-probe Leave-One-Out evaluation: exact factorizations with $\\beta=0.25$ and LOO-CV scalar log-linear pooling achieve ~93.6%–94.2% attribution accuracy while cutting Expected Calibration Error (ECE) by >50% (from ~0.030 to ~0.012), with zero Condorcet cycles and zero-retraining generalization to new models.",
     sec10_title: "§ 10. References & Bibliography",
     ref1: "[1] Jelinek, F., & Mercer, R. L. (1980). Interpolated estimation of Markov source parameters from sparse data. In <em>Proceedings of the Workshop on Pattern Recognition in Practice</em>, Amsterdam: North-Holland.",
     ref2: "[2] Dirichlet, P. G. L. (1839). Sur une nouvelle méthode pour la détermination des intégrales multiples. <em>Journal de Mathématiques Pures et Appliquées</em>, 4, 164–168.",
@@ -708,12 +714,6 @@ const I18N = {
     ref5: "[5] Efron, B. (1979). Bootstrap methods: Another look at the jackknife. <em>The Annals of Statistics</em>, 7(1), 1–26.",
     ref6: "[6] Shannon, C. E. (1948). A mathematical theory of communication. <em>Bell System Technical Journal</em>, 27(3), 379–423.",
     ref7: "[7] Good, I. J. (1953). The population frequencies of species and the estimation of population parameters. <em>Biometrika</em>, 40(3–4), 237–264.",
-    sec9_th1_title: "Theorem 1 (Uniqueness & Strict Total Order)",
-    sec9_th1_desc: "Because the potential $V(M)$ maps the finite candidate set $\\mathcal{M}$ onto the real line $\\mathbb{R}$, and the event $V(M_A) = V(M_B)$ for distinct models has Lebesgue measure zero over empirical distributions, the maximum $M^* = \\arg\\max_M V(M)$ exists and is almost surely unique, inducing a strict total ordering over all candidates.",
-    sec9_th2_title: "Theorem 2 (Acyclicity & Strong Condorcet Consistency)",
-    sec9_th2_desc: "Transitivity of real scalar potential values ($V(A) > V(B) \\land V(B) > V(C) \\implies V(A) > V(C)$) algebraically eliminates cyclic deadlocks ($A \\succ B \\succ C \\succ A$). When a strong Condorcet winner exists, $M^*$ strictly coincides with it. For all competitors $M \\ne M^*$, the pairwise margin against the champion is strictly negative ($T(M, M^*) < 0$), guaranteeing monotonic negative completeness in diagnostic leaderboards.",
-    sec9_th3_title: "Theorem 3 (Lipschitz Stability & Sanov Exponential Consistency)",
-    sec9_th3_desc: "Under Dirichlet smoothing $\\beta > 0$, conditional token probabilities are strictly bounded away from zero, ensuring a finite Lipschitz constant $L < \\infty$. Given a positive margin $\\delta = V(M^*) - V(M_{\\text{runner-up}}) > 0$, any perturbation with total evidence shift $< \\delta / 2$ leaves the topological attribution invariant. As sample size $n \\to \\infty$, by the Law of Large Numbers and Sanov's theorem, misattribution probability decays exponentially: $P(\\text{Misattribution}) \\le \\exp(-n \\cdot D_{\\text{KL}}) \\to 0$.",
 
     db_title: "Benchmark Database & Token Consumption Tracker",
     db_subtitle: "All records are collected from genuine official/proxy API calls, with zero synthetic priors.",
@@ -738,6 +738,8 @@ const I18N = {
     modal_import_mode_label: "Import Strategy:",
     modal_import_opt_merge: "Incremental Merge (Keep existing, skip duplicates)",
     modal_import_opt_replace: "Full Replace (Reset database to snapshot)",
+    modal_import_token_label: "Admin Token (STATLLM_ADMIN_TOKEN):",
+    modal_import_token_placeholder: "Enter server-configured admin token",
     modal_cancel: "Cancel",
     modal_choose_file: "Select ZIP File",
     toast_exporting: "Generating ZIP archive...",
@@ -746,7 +748,6 @@ const I18N = {
     toast_import_fail: "Import failed: ",
     toast_export_fail: "Export failed: ",
 
-    matrix_badge: "SINGLE-PROBE PAIRWISE MATRIX & QUANTILE LAB",
     matrix_title: "Single-Probe Discrimination & Quantile Lab",
     matrix_subtitle: "Deep-dive inspection for a single probe: full pairwise margin matrix, 5-level empirical quantiles (P05, P25, P50, P75, P95), and bottleneck confusion pairs.",
     matrix_select_probe: "Select Probe Question:",
@@ -778,9 +779,17 @@ const I18N = {
     matrix_live_result_title: "Diagnosis Result:",
     matrix_live_pa: "Model A Instant Posterior: ",
     matrix_live_pb: "Model B Instant Posterior: ",
+    matrix_live_fit_a: "Model A Fitness: ",
+    matrix_live_fit_b: "Model B Fitness: ",
     matrix_live_delta: "Instant Margin Δ: ",
+    matrix_live_invalid_warn: "Input could not be parsed as a valid array for this probe. Diagnostics aborted (check format or switch probe).",
     matrix_table_title: "Full Pairwise Margin Matrix Table",
     matrix_table_desc: "Rows represent ground-truth models; columns represent competitors. Cells display [Median (%) / Win Rate (decimal)]. Click any cell to inspect detailed quantiles above.",
+    matrix_th_corner: "True \\ Comp",
+    matrix_tip_median: "Median",
+    matrix_tip_winrate: "Win Rate",
+    matrix_tip_spread50: "50% Spread",
+    matrix_tip_spread90: "90% Spread",
 
     footer_license: "StatLLM Open Source Project · Under MIT License",
     footer_repo: "GitHub Repository",
@@ -900,8 +909,7 @@ function applyLanguage(lang) {
   }
   const posEl = document.getElementById("db-pos-tokens");
   if (posEl) {
-    const posCount = (cachedStats && cachedStats.positional_token_count) || 345;
-    posEl.innerText = `${posCount} ${t("db_pos_unit")}`;
+    posEl.innerText = formatPositionalTokenCount(cachedStats);
   }
 
   // Update rows probe dropdown options, prompts, placeholders, and tooltips
@@ -949,6 +957,8 @@ function applyLanguage(lang) {
   if (cachedEvaluationData) {
     renderEvaluationResults(cachedEvaluationData);
   } else if (currentClusterData) {
+    const legendContainer = document.getElementById("pca-legend-container");
+    if (legendContainer) legendContainer.innerHTML = "";
     renderClusterCanvas(currentClusterData);
   }
 
@@ -1082,9 +1092,8 @@ async function loadInitialData() {
     currentClusterData = await clusterRes.json();
 
     updateHeaderStats(stats);
-    const posCount = stats.positional_token_count || 345;
     const posEl = document.getElementById("db-pos-tokens");
-    if (posEl) posEl.innerText = `${posCount} ${t("db_pos_unit")}`;
+    if (posEl) posEl.innerText = formatPositionalTokenCount(stats);
 
     renderClusterCanvas(currentClusterData);
     populateKnownModelsDatalist();
@@ -1096,8 +1105,12 @@ async function loadInitialData() {
 function updateHeaderStats(stats) {
   const badge = document.getElementById("header-db-stats");
   if (badge) {
-    const count = stats.official_samples || stats.total_samples || 600;
-    badge.textContent = `${count} ${t("db_badge_suffix")}`;
+    const rawCount = stats?.official_samples ?? stats?.total_samples;
+    if (typeof rawCount === "number" && Number.isFinite(rawCount)) {
+      badge.textContent = `${rawCount.toLocaleString()} ${t("db_badge_suffix")}`;
+    } else {
+      badge.textContent = "—";
+    }
   }
 }
 
@@ -1114,7 +1127,7 @@ function buildProbeOptionsHtml(selectedProbeId) {
     const item = PROBE_I18N[p.id];
     const title = item ? (currentLang === "en" ? item.en_title : item.zh_title) : (p.title || p.id);
     const isRecommended = p.is_recommended !== false && ["arr_pseudo_cvc5", "arr_int5", "arr_letter5", "arr_int_big5", "arr_prime5"].includes(p.id);
-    const optStr = `<option value="${p.id}" ${isSel ? "selected" : ""}>${title}</option>`;
+    const optStr = `<option value="${escapeHtml(p.id)}" ${isSel ? "selected" : ""}>${escapeHtml(title)}</option>`;
     if (isRecommended) {
       recOptions += optStr;
     } else {
@@ -1125,70 +1138,111 @@ function buildProbeOptionsHtml(selectedProbeId) {
   const recLabel = currentLang === "en" ? "⭐ High Discrimination Probes (Recommended)" : "⭐ 高区分度基准探针 (推荐)";
   const otherLabel = currentLang === "en" ? "📋 Exploratory & Historical Probes" : "📋 其他实验与历史探针";
 
-  let html = `<optgroup label="${recLabel}">${recOptions}</optgroup>`;
+  let html = `<optgroup label="${escapeHtml(recLabel)}">${recOptions}</optgroup>`;
   if (otherOptions) {
-    html += `<optgroup label="${otherLabel}">${otherOptions}</optgroup>`;
+    html += `<optgroup label="${escapeHtml(otherLabel)}">${otherOptions}</optgroup>`;
   }
   return html;
 }
 
 /**
- * Smart Probe Format Auto-Detection
+ * Extract the last bracketed array substring so surrounding prose (e.g. "In 2026: [...]")
+ * never contaminates probe format detection.
+ */
+function extractLastBracketArray(rawText) {
+  if (!rawText || typeof rawText !== "string") return null;
+  const matches = rawText.match(/\[[^\[\]]*\]/g);
+  if (!matches || matches.length === 0) return null;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    if (matches[i].includes(",") || matches[i].includes("，")) {
+      return matches[i].replace(/，/g, ",");
+    }
+  }
+  return matches[matches.length - 1].replace(/，/g, ",");
+}
+
+/**
+ * Smart Probe Format Auto-Detection (Strictly scoped to extracted [...] array)
  */
 function detectProbeFromText(rawText) {
-  if (!rawText || typeof rawText !== "string") return null;
-  const trimmed = rawText.trim();
-  if (!trimmed.includes("[") || !trimmed.includes("]")) return null;
+  const arrText = extractLastBracketArray(rawText);
+  if (!arrText) return null;
 
-  // 1. 3-letter pseudo words like ["vab", "fim", "jod", "kiv", "pob"]
-  if (/\[\s*"(?:[a-z]{3})"\s*,\s*"(?:[a-z]{3})"/i.test(trimmed)) {
-    return "arr_pseudo_cvc5";
-  }
-  // 2. Single uppercase letters like ["M", "X", "R", "A", "K"]
-  if (/\[\s*"[A-Z]"\s*,\s*"[A-Z]"/i.test(trimmed)) {
-    return "arr_letter5";
-  }
-  // 3. Binary bit stream like [0, 1, 1, 0, 1, 0, 0, 1]
-  if (/\[\s*[01]\s*,\s*[01]\s*,\s*[01]\s*,/i.test(trimmed)) {
-    return "arr_bit8";
-  }
-  // 4. Coin flips ["正", "反"] or ["H", "T"]
-  if (/(?:正|反|["']H["']|["']T["'])/.test(trimmed)) {
+  const inner = arrText.slice(1, -1).trim();
+  if (!inner) return null;
+
+  const parts = inner
+    .split(",")
+    .map(s => s.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim())
+    .filter(s => s.length > 0);
+  if (parts.length < 3) return null;
+
+  // 1. Coin flips ["正", "反"] or ["H", "T"] (MUST precede arr_letter5)
+  if (parts.every(p => /^(?:正|反|正面|反面|H|T|HEADS?|TAILS?)$/i.test(p))) {
     return "arr_coin10";
   }
-  // 5. RPS moves
-  if (/(?:石头|剪刀|布|Rock|Scissors|Paper)/i.test(trimmed)) {
-    return "arr_rps5";
-  }
-  // 6. Colors
-  if (/(?:红|橙|黄|绿|青|蓝|紫|Red|Orange|Yellow|Green|Cyan|Blue|Purple)/i.test(trimmed)) {
-    return "arr_color5";
-  }
-  // 7. Grid walk directions ['U', 'D', 'L', 'R']
-  if (/\[\s*['"][UDLR]['"]\s*,\s*['"][UDLR]['"]/i.test(trimmed)) {
+
+  // 2. Grid walk directions ['U', 'D', 'L', 'R'] (MUST precede arr_letter5)
+  if (parts.every(p => /^(?:U|D|L|R|UP|DOWN|LEFT|RIGHT|上|下|左|右)$/i.test(p))) {
     return "arr_grid_walk6";
   }
-  // 8. Numerical arrays
-  const numMatch = trimmed.match(/\b\d+\b/g);
-  if (numMatch && numMatch.length >= 3) {
-    const nums = numMatch.map(Number);
+
+  // 3. Rock-Paper-Scissors moves (precedes pseudo-words so 3-letter words never collide)
+  if (parts.every(p => /^(?:石头|剪刀|布|锤子|包袱|rock|scissors|paper)$/i.test(p))) {
+    return "arr_rps5";
+  }
+
+  // 4. Discrete Colors (precedes pseudo-words so "Red" never triggers CVC)
+  if (parts.every(p => /^(?:红|橙|黄|绿|青|蓝|紫|红色|橙色|黄色|绿色|青色|蓝色|紫色|red|orange|yellow|green|cyan|blue|purple|indigo|violet)$/i.test(p))) {
+    return "arr_color5";
+  }
+
+  // 5. 3-letter pseudo words like ["vab", "fim", "jod", "kiv", "pob"]
+  if (parts.every(p => /^[a-z]{3}$/i.test(p))) {
+    return "arr_pseudo_cvc5";
+  }
+
+  // 6. Single uppercase/English letters like ["M", "X", "R", "A", "K"]
+  if (parts.every(p => /^[A-Z]$/i.test(p))) {
+    return "arr_letter5";
+  }
+
+  // 7. Numerical arrays (strictly scoped to extracted [...] tokens)
+  if (parts.every(p => /^\d+$/.test(p))) {
+    const nums = parts.map(Number);
+
+    // 7a. Binary bit stream like [0, 1, 1, 0, 1, 0, 0, 1]
+    if (nums.every(n => n === 0 || n === 1)) {
+      return "arr_bit8";
+    }
+
+    // 7b. Large integers 1000..99999
     if (nums.some(n => n >= 1000)) {
       return "arr_int_big5";
     }
-    if (nums.every(n => n >= 1 && n <= 6) && nums.length >= 5) {
-      return "arr_dice6";
-    }
+
+    // 7c. Permutation of {1, 2, 3, 4, 5} (MUST precede arr_dice6!)
     if (nums.length === 5 && [1, 2, 3, 4, 5].every(n => nums.includes(n))) {
       return "arr_perm5";
     }
-    const primes = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97];
-    if (nums.every(n => primes.includes(n))) {
+
+    // 7d. 6-roll 6-sided dice (1..6)
+    if (nums.length === 6 && nums.every(n => n >= 1 && n <= 6)) {
+      return "arr_dice6";
+    }
+
+    // 7e. Prime numbers under 100
+    const primes = new Set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]);
+    if (nums.every(n => primes.has(n))) {
       return "arr_prime5";
     }
+
+    // 7f. Standard integers 1..100
     if (nums.every(n => n >= 1 && n <= 100)) {
       return "arr_int5";
     }
   }
+
   return null;
 }
 
@@ -1207,10 +1261,26 @@ function handleRowRawTextInput(textareaEl) {
   }
 }
 
-function autoFixProbeAndReeval(rowIndex, suggestedProbeId) {
-  const rows = document.querySelectorAll(".submission-row");
-  if (rows && rows[rowIndex]) {
-    const sel = rows[rowIndex].querySelector(".row-probe-select");
+function autoFixProbeAndReeval(rowIdOrIdx, suggestedProbeId) {
+  let targetRow = null;
+  if (typeof rowIdOrIdx === "string" && rowIdOrIdx) {
+    targetRow = document.getElementById(rowIdOrIdx);
+  }
+  if (!targetRow && typeof rowIdOrIdx === "number" && Number.isInteger(rowIdOrIdx)) {
+    const trackedId = lastSubmittedRowIds[rowIdOrIdx];
+    if (trackedId) {
+      targetRow = document.getElementById(trackedId);
+    }
+    if (!targetRow) {
+      const nonEmptyRows = Array.from(document.querySelectorAll(".submission-row")).filter(r => {
+        const ta = r.querySelector(".row-raw-text");
+        return ta && ta.value.trim().length > 0;
+      });
+      targetRow = nonEmptyRows[rowIdOrIdx] || null;
+    }
+  }
+  if (targetRow && suggestedProbeId) {
+    const sel = targetRow.querySelector(".row-probe-select");
     if (sel) {
       sel.value = suggestedProbeId;
       onProbeChange(sel);
@@ -1260,8 +1330,8 @@ function addSubmissionRow(probeId = "arr_pseudo_cvc5", rawText = "") {
       </div>
 
       <div class="relative mt-2.5 p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800/90 group flex-1 min-h-[76px] flex flex-col justify-center">
-        <p class="row-prompt-text text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed font-mono select-all pr-8 break-words whitespace-pre-wrap">${selectedPrompt}</p>
-        <button type="button" onclick="copyRowPrompt(this)" title="${t("prompt_copy_title")}" class="absolute top-2.5 right-2.5 p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition cursor-pointer">
+        <p class="row-prompt-text text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed font-mono select-all pr-8 break-words whitespace-pre-wrap">${escapeHtml(selectedPrompt)}</p>
+        <button type="button" onclick="copyRowPrompt(this)" title="${escapeHtml(t("prompt_copy_title"))}" class="absolute top-2.5 right-2.5 p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition cursor-pointer">
           <svg class="w-4 h-4 copy-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"></path></svg>
           <svg class="w-4 h-4 check-icon hidden text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
         </button>
@@ -1273,14 +1343,14 @@ function addSubmissionRow(probeId = "arr_pseudo_cvc5", rawText = "") {
       <label class="text-sm font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between h-6">
         <span class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-          <span class="row-output-label">${t("output_label")}</span>
+          <span class="row-output-label">${escapeHtml(t("output_label"))}</span>
         </span>
-        <span class="row-output-tip text-xs font-normal text-slate-400">${t("output_tip")}</span>
+        <span class="row-output-tip text-xs font-normal text-slate-400">${escapeHtml(t("output_tip"))}</span>
       </label>
       
       <div class="flex flex-col sm:flex-row gap-2.5 items-stretch mt-1.5 flex-1 min-h-0">
         <div class="w-full flex-1 flex flex-col min-h-0">
-          <textarea oninput="handleRowRawTextInput(this)" class="row-raw-text w-full h-full flex-1 min-h-[120px] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3.5 text-sm text-slate-900 dark:text-slate-100 font-mono placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition resize-none" placeholder="${t("output_placeholder")}">${rawText}</textarea>
+          <textarea oninput="handleRowRawTextInput(this)" class="row-raw-text w-full h-full flex-1 min-h-[120px] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3.5 text-sm text-slate-900 dark:text-slate-100 font-mono placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition resize-none" placeholder="${escapeHtml(t("output_placeholder"))}">${escapeHtml(rawText)}</textarea>
         </div>
         
         <div class="flex sm:flex-col gap-1.5 shrink-0 self-end sm:self-start">
@@ -1368,12 +1438,16 @@ function resetSubmissions() {
 async function executeEvaluation() {
   const rows = document.querySelectorAll(".submission-row");
   const submissions = [];
+  const submittedRowIds = [];
+  const submittedDomIndices = [];
 
-  rows.forEach(r => {
+  rows.forEach((r, domIdx) => {
     const pid = r.querySelector(".row-probe-select").value;
     const txt = r.querySelector(".row-raw-text").value.trim();
     if (txt) {
       submissions.push({ probe_id: pid, raw_text: txt });
+      submittedRowIds.push(r.id);
+      submittedDomIndices.push(domIdx);
     }
   });
 
@@ -1381,6 +1455,9 @@ async function executeEvaluation() {
     alert(t("alert_no_input"));
     return;
   }
+
+  lastSubmittedRowIds = submittedRowIds;
+  lastSubmittedDomIndices = submittedDomIndices;
 
   const lambdaSlider = document.getElementById("lambda-slider");
   const posLambda = lambdaSlider ? parseFloat(lambdaSlider.value) : 0.50;
@@ -1439,6 +1516,97 @@ async function executeEvaluation() {
 }
 
 /**
+ * Render Open-World OOD Diagnostic Banner (H0 Fitness + H_pop Generic-LLM Specificity)
+ */
+function renderOodBanner(evalRes) {
+  const container = document.getElementById("ood-warning-container");
+  if (!container) return;
+
+  const ood = evalRes.ood_assessment || null;
+  const topFit =
+    ood && typeof ood.top_vs_null_fitness === "number"
+      ? ood.top_vs_null_fitness
+      : (evalRes.top_fitness !== undefined ? evalRes.top_fitness : (evalRes.top_probability || 0));
+  const popSpec =
+    ood && typeof ood.pop_specificity === "number" ? ood.pop_specificity : null;
+  const popGain =
+    ood && typeof ood.top_vs_pop_ll_gain === "number" ? ood.top_vs_pop_ll_gain : null;
+
+  const oodLevel =
+    ood && ood.ood_level
+      ? ood.ood_level
+      : (topFit < 0.55 ? "ood_suspect" : "in_distribution");
+
+  if (oodLevel !== "ood_suspect" && oodLevel !== "ambiguous") {
+    container.classList.add("hidden");
+    container.innerHTML = "";
+    return;
+  }
+
+  const isSuspect = oodLevel === "ood_suspect";
+  const boxCls = isSuspect
+    ? "border-rose-500/40 bg-rose-500/10 dark:border-rose-400/30 dark:bg-rose-950/40"
+    : "border-amber-500/40 bg-amber-500/10 dark:border-amber-400/30 dark:bg-amber-950/35";
+  const iconCls = isSuspect
+    ? "bg-rose-500/20 text-rose-600 dark:text-rose-400"
+    : "bg-amber-500/20 text-amber-600 dark:text-amber-400";
+  const titleCls = isSuspect
+    ? "text-rose-900 dark:text-rose-200"
+    : "text-amber-900 dark:text-amber-200";
+  const bodyCls = isSuspect
+    ? "text-rose-950/85 dark:text-rose-200/90"
+    : "text-amber-950/85 dark:text-amber-200/90";
+  const pillCls = isSuspect
+    ? "bg-white/80 dark:bg-slate-950/70 border-rose-300 dark:border-rose-800/70 text-rose-800 dark:text-rose-200"
+    : "bg-white/80 dark:bg-slate-950/70 border-amber-300 dark:border-amber-800/70 text-amber-800 dark:text-amber-200";
+
+  const titleText = t(isSuspect ? "ood_title_suspect" : "ood_title_ambiguous");
+  // Strictly respect currentLang so ZH strings never leak in EN mode
+  const backendReason =
+    ood && (currentLang === "en" ? ood.ood_reason_en : ood.ood_reason_zh);
+  const reasonText =
+    backendReason && String(backendReason).trim().length > 0
+      ? String(backendReason)
+      : t(isSuspect ? "ood_fallback_suspect" : "ood_fallback_ambiguous");
+
+  const fitPctStr = `${(topFit * 100).toFixed(1)}%`;
+  const specPctStr = popSpec !== null ? `${(popSpec * 100).toFixed(1)}%` : "—";
+  const gainChipHtml =
+    popGain !== null
+      ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono ${pillCls}">
+           <span>${escapeHtml(t("ood_metric_gain"))}:</span>
+           <strong>${popGain >= 0 ? "+" : ""}${popGain.toFixed(2)} nats</strong>
+         </span>`
+      : "";
+
+  container.classList.remove("hidden");
+  container.innerHTML = `
+    <div class="rounded-xl border ${boxCls} p-4 transition-all duration-200">
+      <div class="flex items-start gap-3">
+        <div class="p-1.5 rounded-lg ${iconCls} shrink-0 mt-0.5">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+        </div>
+        <div class="flex-1 space-y-2">
+          <h4 class="text-sm font-bold ${titleCls}">${escapeHtml(titleText)}</h4>
+          <p class="text-xs sm:text-sm ${bodyCls} leading-relaxed font-sans">${escapeHtml(reasonText)}</p>
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono ${pillCls}">
+              <span>${escapeHtml(t("ood_metric_fit"))}:</span>
+              <strong>${escapeHtml(fitPctStr)}</strong>
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono ${pillCls}">
+              <span>${escapeHtml(t("ood_metric_spec"))}:</span>
+              <strong>${escapeHtml(specPctStr)}</strong>
+            </span>
+            ${gainChipHtml}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/**
  * Render Evaluation Results & Forest Plot
  */
 function renderEvaluationResults(data) {
@@ -1454,57 +1622,60 @@ function renderEvaluationResults(data) {
   resultsArea.classList.remove("hidden");
   resultsArea.scrollIntoView({ behavior: "smooth", block: "start" });
 
-  const verdictModelEl = document.getElementById("verdict-model-name");
-  if (verdictModelEl) verdictModelEl.innerText = evalRes.top_model;
-  const bestFit = evalRes.top_fitness !== undefined ? evalRes.top_fitness : evalRes.top_probability;
-  const verdictProbEl = document.getElementById("verdict-prob-badge");
-  if (verdictProbEl) verdictProbEl.innerText = `${(bestFit * 100).toFixed(1)}%`;
-  const statMarginEl = document.getElementById("stat-margin");
-  if (statMarginEl) statMarginEl.innerText = `+${(evalRes.margin * 100).toFixed(1)}%`;
-  const statEntropyEl = document.getElementById("stat-entropy");
-  if (statEntropyEl) statEntropyEl.innerText = `${evalRes.entropy} bit`;
-
   const statN1El = document.getElementById("stat-n1");
   if (statN1El) statN1El.innerText = evalRes.unique_probes_tested;
   const statN2El = document.getElementById("stat-n2");
   if (statN2El) statN2El.innerText = evalRes.sample_count;
 
-  const flipBadge = document.getElementById("verdict-flip-badge");
-  if (flipBadge && evalRes.robust_attribution) {
-    flipBadge.classList.remove("hidden");
-    if (evalRes.robust_attribution.is_verdict_flipped) {
-      flipBadge.textContent = t("verdict_flip_hint");
-      flipBadge.className = "text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30";
-    } else {
-      flipBadge.textContent = t("verdict_confirmed_hint");
-      flipBadge.className = "text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30";
-    }
-  } else if (flipBadge) {
-    flipBadge.classList.add("hidden");
-  }
-
   // Render Mismatch Warning Banner if invalid submissions detected
   const warnContainer = document.getElementById("mismatch-warning-container");
   if (warnContainer) {
+    if (!mismatchClickBound) {
+      mismatchClickBound = true;
+      warnContainer.addEventListener("click", (e) => {
+        const btn = e.target.closest(".btn-autofix-probe");
+        if (!btn) return;
+        const rowId = btn.getAttribute("data-row-id") || "";
+        const subIdx = Number(btn.getAttribute("data-sub-idx"));
+        const suggested = btn.getAttribute("data-suggested-probe") || "";
+        if (suggested) {
+          autoFixProbeAndReeval(rowId || subIdx, suggested);
+        }
+      });
+    }
+
     if (evalRes.has_invalid_submissions && evalRes.validation_warnings && evalRes.validation_warnings.length > 0) {
       warnContainer.classList.remove("hidden");
       const warningCardsHtml = evalRes.validation_warnings.map(w => {
-        const rowIdx = (w.submission_index !== undefined ? w.submission_index : 0) + 1;
-        const curProbe = PROBE_I18N[w.probe_id] ? (currentLang === "en" ? PROBE_I18N[w.probe_id].en_title : PROBE_I18N[w.probe_id].zh_title) : w.probe_id;
-        const sugProbe = w.suggested_probe_id && PROBE_I18N[w.suggested_probe_id] ? (currentLang === "en" ? PROBE_I18N[w.suggested_probe_id].en_title : PROBE_I18N[w.suggested_probe_id].zh_title) : (w.suggested_probe_id || t("warn_no_match"));
+        const subIdx = w.submission_index !== undefined ? Number(w.submission_index) : 0;
+        const trackedDomIdx = lastSubmittedDomIndices[subIdx] !== undefined ? lastSubmittedDomIndices[subIdx] : subIdx;
+        const targetRowId = lastSubmittedRowIds[subIdx] || "";
+        const displayRowNum = trackedDomIdx + 1;
 
-        let desc = t("warn_mismatch_desc")
-          .replace("{row}", rowIdx)
-          .replace("{current}", curProbe)
-          .replace("{suggested}", sugProbe);
+        const curProbe = PROBE_I18N[w.probe_id]
+          ? (currentLang === "en" ? PROBE_I18N[w.probe_id].en_title : PROBE_I18N[w.probe_id].zh_title)
+          : String(w.probe_id || "");
+        const sugProbe =
+          w.suggested_probe_id && PROBE_I18N[w.suggested_probe_id]
+            ? (currentLang === "en" ? PROBE_I18N[w.suggested_probe_id].en_title : PROBE_I18N[w.suggested_probe_id].zh_title)
+            : (w.suggested_probe_id || "");
+
+        const desc = w.suggested_probe_id
+          ? t("warn_mismatch_desc")
+              .replace("{row}", displayRowNum)
+              .replace("{current}", curProbe)
+              .replace("{suggested}", sugProbe)
+          : t("warn_mismatch_desc_nosug")
+              .replace("{row}", displayRowNum)
+              .replace("{current}", curProbe);
 
         let fixBtnHtml = "";
         if (w.suggested_probe_id) {
           const btnLabel = t("btn_switch_reeval").replace("{suggested}", sugProbe);
           fixBtnHtml = `
-            <button type="button" onclick="autoFixProbeAndReeval(${w.submission_index}, '${w.suggested_probe_id}')" class="mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs transition cursor-pointer">
+            <button type="button" data-row-id="${escapeHtml(targetRowId)}" data-sub-idx="${subIdx}" data-suggested-probe="${escapeHtml(w.suggested_probe_id)}" class="btn-autofix-probe mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs transition cursor-pointer">
               <span>⚡</span>
-              <span>${btnLabel}</span>
+              <span>${escapeHtml(btnLabel)}</span>
             </button>
           `;
         }
@@ -1516,8 +1687,8 @@ function renderEvaluationResults(data) {
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
               </div>
               <div class="flex-1 space-y-1.5">
-                <h4 class="text-sm font-bold text-rose-900 dark:text-rose-200">${t("warn_mismatch_title")}</h4>
-                <p class="text-xs sm:text-sm text-rose-950/85 dark:text-rose-200/90 leading-relaxed font-sans">${desc}</p>
+                <h4 class="text-sm font-bold text-rose-900 dark:text-rose-200">${escapeHtml(t("warn_mismatch_title"))}</h4>
+                <p class="text-xs sm:text-sm text-rose-950/85 dark:text-rose-200/90 leading-relaxed font-sans">${escapeHtml(desc)}</p>
                 ${fixBtnHtml}
               </div>
             </div>
@@ -1531,6 +1702,9 @@ function renderEvaluationResults(data) {
       warnContainer.innerHTML = "";
     }
   }
+
+  // Render Open-World OOD Diagnostic Banner
+  renderOodBanner(evalRes);
 
   // Render Sample Size & Uncertainty Advisory Banner
   renderSampleAdvisory(evalRes);
@@ -1557,19 +1731,19 @@ function renderEvaluationResults(data) {
     const probeItem = PROBE_I18N[rec.probe_id];
     const probeTitle = probeItem ? (currentLang === "en" ? probeItem.en_title : probeItem.zh_title) : rec.probe_id;
 
-    const tokenBadges = rec.parsed_tokens.map(tok => 
-      `<span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-mono text-xs font-semibold">${formatDisplayToken(tok)}</span>`
+    const tokenBadges = (rec.parsed_tokens || []).map(tok =>
+      `<span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-mono text-xs font-semibold">${escapeHtml(formatDisplayToken(tok))}</span>`
     ).join("");
 
     const isDup = rec.is_duplicate;
-    const dupBadge = isDup 
-      ? `<span class="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold font-mono text-xs ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">⚠ ${t("comp_duplicate")}</span>` 
+    const dupBadge = isDup
+      ? `<span class="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold font-mono text-xs ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">⚠ ${escapeHtml(t("comp_duplicate"))}</span>`
       : "";
 
     tr.innerHTML = `
       <td class="p-2.5 whitespace-nowrap font-mono text-xs">
         <span class="font-bold text-slate-400 dark:text-slate-500 mr-1.5">#${idx + 1}</span>
-        <span class="font-semibold text-slate-800 dark:text-slate-200" title="${probeTitle}">${rec.probe_id}</span>
+        <span class="font-semibold text-slate-800 dark:text-slate-200" title="${escapeHtml(probeTitle)}">${escapeHtml(rec.probe_id)}</span>
       </td>
       <td class="p-2.5">
         <div class="flex flex-wrap gap-1 items-center max-w-full">
@@ -1578,28 +1752,17 @@ function renderEvaluationResults(data) {
       </td>
       <td class="p-2.5 whitespace-nowrap text-center text-xs">
         <div class="inline-flex items-center gap-1.5 justify-center">
-          ${rec.strictly_complied 
-            ? `<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold font-mono">✓ ${t("comp_json")}</span>` 
-            : (rec.is_valid 
-                ? `<span class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold font-mono">⚠ ${t("comp_codeblock")}</span>` 
-                : `<span class="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold font-mono">✗ ${t("comp_invalid")}</span>`)}
+          ${rec.strictly_complied
+            ? `<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold font-mono">✓ ${escapeHtml(t("comp_json"))}</span>`
+            : (rec.is_valid
+                ? `<span class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold font-mono">⚠ ${escapeHtml(t("comp_codeblock"))}</span>`
+                : `<span class="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold font-mono">✗ ${escapeHtml(t("comp_invalid"))}</span>`)}
           ${dupBadge}
         </div>
       </td>
     `;
     tbody.appendChild(tr);
   });
-}
-
-function formatMathSqrtN() {
-  if (window.katex && typeof window.katex.renderToString === "function") {
-    try {
-      return window.katex.renderToString("1/\\sqrt{n}", { displayMode: false, throwOnError: false });
-    } catch (e) {
-      console.warn("KaTeX renderToString error:", e);
-    }
-  }
-  return '<span class="inline-flex items-center font-mono font-bold">1/&radic;<span style="text-decoration:overline; padding-left:1px;">n</span></span>';
 }
 
 /**
@@ -1626,9 +1789,9 @@ function renderSampleAdvisory(evalRes) {
           <svg class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
           </svg>
-          <span class="font-medium">${tipText}</span>
+          <span class="font-medium">${escapeHtml(tipText)}</span>
         </div>
-        <button type="button" onclick="switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-ci-formula')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer p-0.5 shrink-0" title="${t('robust_view_theory')}">
+        <button type="button" onclick="switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-ci-formula')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer p-0.5 shrink-0" title="${escapeHtml(t('robust_view_theory'))}">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
         </button>
       </div>
@@ -1641,7 +1804,7 @@ function renderSampleAdvisory(evalRes) {
           <svg class="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
           </svg>
-          <span class="font-medium">${tipText}</span>
+          <span class="font-medium">${escapeHtml(tipText)}</span>
         </div>
       </div>
     `;
@@ -1657,7 +1820,7 @@ function renderSampleAdvisory(evalRes) {
     const tokenMap = {};
     (evalRes.parsed_submissions || []).forEach((rec, idx) => {
       if (rec.is_valid && rec.parsed_tokens && rec.parsed_tokens.length > 0) {
-        const key = `${rec.probe_id}::${rec.parsed_tokens.map(t => String(t).trim().toLowerCase()).join(",")}`;
+        const key = `${rec.probe_id}::${rec.parsed_tokens.map(tok => String(tok).trim().toLowerCase()).join(",")}`;
         if (!tokenMap[key]) tokenMap[key] = [];
         tokenMap[key].push(idx + 1);
       }
@@ -1684,7 +1847,7 @@ function renderSampleAdvisory(evalRes) {
           <svg class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
           </svg>
-          <span class="font-medium">${dupText}</span>
+          <span class="font-medium">${escapeHtml(dupText)}</span>
         </div>
       </div>
     `;
@@ -1697,13 +1860,17 @@ function renderSampleAdvisory(evalRes) {
 }
 
 /**
- * Render Robust Stability-Weighted Attribution Card
+ * Render Robust Calibrated Attribution Card (LOO-CV Log-Linear Pooling & Backward-Compat)
  */
 function renderRobustAttribution(robust) {
   const container = document.getElementById("robust-attribution-container");
   if (!container) return;
 
-  if (!robust || !robust.probe_breakdown || robust.probe_breakdown.length === 0) {
+  const hasProbeBreakdown = robust && Array.isArray(robust.probe_breakdown) && robust.probe_breakdown.length > 0;
+  const hasModelBreakdown = robust && Array.isArray(robust.model_breakdown) && robust.model_breakdown.length > 0;
+  const hasPosteriors = robust && robust.posteriors && Object.keys(robust.posteriors).length > 0;
+
+  if (!robust || (!hasProbeBreakdown && !hasModelBreakdown && !hasPosteriors)) {
     container.classList.add("hidden");
     container.innerHTML = "";
     return;
@@ -1711,13 +1878,23 @@ function renderRobustAttribution(robust) {
 
   container.classList.remove("hidden");
 
-  // 1. Build Robust Top 5 Rows (Weighted)
-  const robustTop5 = (robust.model_breakdown || []).slice(0, 5);
-  const robustTop5Rows = robustTop5.map((mb, idx) => {
+  // 1. Build Robust Top 5 Rows (Calibrated)
+  let robustTop5List = [];
+  if (hasModelBreakdown) {
+    robustTop5List = robust.model_breakdown.slice(0, 5).map(mb => ({
+      modelName: mb.model || mb.model_name || "",
+      prob: mb.posterior !== undefined ? mb.posterior : (mb.probability !== undefined ? mb.probability : 0)
+    }));
+  } else if (hasPosteriors) {
+    robustTop5List = Object.entries(robust.posteriors)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([modelName, prob]) => ({ modelName, prob }));
+  }
+
+  const robustTop5Rows = robustTop5List.map(({ modelName, prob }, idx) => {
     const isTop = idx === 0;
-    const prob = mb.posterior !== undefined ? mb.posterior : (mb.probability !== undefined ? mb.probability : 0);
-    const probPct = (prob * 100).toFixed(1);
-    const modelName = mb.model || mb.model_name || "";
+    const probPct = (Number(prob || 0) * 100).toFixed(1);
     const bgStyle = isTop
       ? "bg-emerald-500/10 border border-emerald-500/25 dark:bg-emerald-950/30 dark:border-emerald-800/50"
       : "hover:bg-slate-100/60 dark:hover:bg-slate-800/40 border border-transparent";
@@ -1732,7 +1909,7 @@ function renderRobustAttribution(robust) {
       <div class="flex items-center justify-between px-3 py-2 rounded-lg transition-colors ${bgStyle}">
         <div class="flex items-center gap-2.5 min-w-0">
           <span class="w-5 h-5 rounded-full ${badgeStyle} text-xs font-mono flex items-center justify-center shrink-0">${idx + 1}</span>
-          <span class="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">${modelName}</span>
+          <span class="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
         </div>
         <span class="font-mono text-xs sm:text-sm ${scoreStyle} shrink-0 ml-2">${probPct}%</span>
       </div>
@@ -1751,7 +1928,7 @@ function renderRobustAttribution(robust) {
 
   const rawTop5Rows = rawTop5.map(([modelName, prob], idx) => {
     const isTop = idx === 0;
-    const probPct = (prob * 100).toFixed(1);
+    const probPct = (Number(prob || 0) * 100).toFixed(1);
     const bgStyle = isTop
       ? "bg-sky-500/10 border border-sky-500/25 dark:bg-sky-950/30 dark:border-sky-800/50"
       : "hover:bg-slate-100/60 dark:hover:bg-slate-800/40 border border-transparent";
@@ -1766,7 +1943,7 @@ function renderRobustAttribution(robust) {
       <div class="flex items-center justify-between px-3 py-2 rounded-lg transition-colors ${bgStyle}">
         <div class="flex items-center gap-2.5 min-w-0">
           <span class="w-5 h-5 rounded-full ${badgeStyle} text-xs font-mono flex items-center justify-center shrink-0">${idx + 1}</span>
-          <span class="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 truncate">${modelName}</span>
+          <span class="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 truncate" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
         </div>
         <span class="font-mono text-xs sm:text-sm ${scoreStyle} shrink-0 ml-2">${probPct}%</span>
       </div>
@@ -1775,25 +1952,35 @@ function renderRobustAttribution(robust) {
 
   // 3. Build Multi-Model Ledger Table (each evaluated probe as a dedicated column)
   let multiModelHtml = "";
-  if (robust.model_breakdown && robust.model_breakdown.length > 0) {
-    const evaluatedProbes = (robust.probe_breakdown || []).map((pb, idx) => ({
-      index: idx + 1,
-      probe_id: pb.probe_id
-    }));
+  if (hasModelBreakdown) {
+    let evaluatedProbes = [];
+    if (hasProbeBreakdown) {
+      evaluatedProbes = robust.probe_breakdown.map((pb, idx) => ({
+        index: idx + 1,
+        probe_id: pb.probe_id
+      }));
+    } else {
+      const sampleDeltas = robust.model_breakdown[0]?.probe_deltas || robust.model_breakdown[0]?.probe_contributions || [];
+      evaluatedProbes = sampleDeltas.map((pd, idx) => ({
+        index: idx + 1,
+        probe_id: pd.probe_id
+      }));
+    }
 
     const probeHeadersHtml = evaluatedProbes.map(p => {
-      return `<th class="p-2.5 text-center font-mono text-xs whitespace-nowrap min-w-[130px]">#${p.index} (${p.probe_id})</th>`;
+      return `<th class="p-2.5 text-center font-mono text-xs whitespace-nowrap min-w-[130px]">#${p.index} (${escapeHtml(p.probe_id)})</th>`;
     }).join("");
 
-    const multiRows = robust.model_breakdown.map((mb) => {
-      const isChamp = mb.rank === 1;
+    const multiRows = robust.model_breakdown.map((mb, rowIndex) => {
+      const rankNum = mb.rank !== undefined ? mb.rank : (rowIndex + 1);
+      const isChamp = rankNum === 1;
       const deltaVal = mb.delta_ll !== undefined ? mb.delta_ll : (mb.delta_log_likelihood !== undefined ? mb.delta_log_likelihood : 0);
       const deltaText = isChamp
         ? `<span class="text-emerald-600 dark:text-emerald-400 font-bold font-mono">0.00</span>`
         : `<span class="text-rose-600 dark:text-rose-400 font-bold font-mono">${deltaVal <= 0 ? deltaVal.toFixed(2) : '+' + deltaVal.toFixed(2)}</span>`;
 
       const prob = mb.posterior !== undefined ? mb.posterior : (mb.probability !== undefined ? mb.probability : 0);
-      const probText = (prob * 100).toFixed(1) + "%";
+      const probText = (Number(prob || 0) * 100).toFixed(1) + "%";
       const modelName = mb.model || mb.model_name || "";
 
       const deltas = mb.probe_deltas || mb.probe_contributions || [];
@@ -1802,18 +1989,19 @@ function renderRobustAttribution(robust) {
           return `<td class="p-2.5 text-center font-mono text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">0.00</td>`;
         }
         const pDelta = pd.delta !== undefined ? pd.delta : (pd.raw_delta_ll !== undefined ? pd.raw_delta_ll : 0);
-        const pW = pd.w !== undefined ? pd.w : (pd.pairwise_weight !== undefined ? pd.pairwise_weight : 1);
+        const pW = pd.w !== undefined ? pd.w : (pd.weight !== undefined ? pd.weight : (pd.pairwise_weight !== undefined ? pd.pairwise_weight : 1));
         const pWDelta = pd.weighted_delta !== undefined ? pd.weighted_delta : (pDelta * pW);
         const isPositive = pWDelta > 0;
         const sign = isPositive ? "+" : "";
-        const valColor = isPositive 
-          ? "text-emerald-600 dark:text-emerald-400 font-bold" 
+        const valColor = isPositive
+          ? "text-emerald-600 dark:text-emerald-400 font-bold"
           : "text-slate-700 dark:text-slate-300 font-medium";
 
+        const cellTitle = `${pd.probe_id || ""}: Δ=${pDelta >= 0 ? '+' : ''}${Number(pDelta).toFixed(2)}, w=${Number(pW).toFixed(3)}`;
         return `
-          <td class="p-2.5 text-center font-mono text-xs whitespace-nowrap" title="${pd.probe_id}: Δ=${pDelta >= 0 ? '+' : ''}${pDelta.toFixed(2)}, w=${pW.toFixed(3)}">
-            <span class="${valColor}">${sign}${pWDelta.toFixed(2)}</span>
-            <span class="text-[10px] text-slate-400 dark:text-slate-500 ml-1">(w=${pW.toFixed(2)})</span>
+          <td class="p-2.5 text-center font-mono text-xs whitespace-nowrap" title="${escapeHtml(cellTitle)}">
+            <span class="${valColor}">${sign}${Number(pWDelta).toFixed(2)}</span>
+            <span class="text-[10px] text-slate-400 dark:text-slate-500 ml-1">(w=${Number(pW).toFixed(2)})</span>
           </td>
         `;
       }).join("");
@@ -1825,10 +2013,10 @@ function renderRobustAttribution(robust) {
       return `
         <tr class="border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
           <td class="p-2.5 text-center ${rankClass}">
-            #${mb.rank}
+            #${rankNum}
           </td>
           <td class="p-2.5 font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap">
-            ${modelName}
+            ${escapeHtml(modelName)}
           </td>
           <td class="p-2.5 text-center font-mono text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
             ${probText}
@@ -1842,21 +2030,21 @@ function renderRobustAttribution(robust) {
     }).join("");
 
     multiModelHtml = `
-      <!-- Full Multi-Model Pairwise Ledger -->
+      <!-- Full Multi-Model Calibrated Ledger -->
       <div class="space-y-2 pt-1">
         <div class="flex items-center justify-between">
           <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-            ${t("robust_multi_title")}
+            ${escapeHtml(t("robust_multi_title"))}
           </h4>
         </div>
         <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
           <table class="w-full text-left text-xs sm:text-sm border-collapse whitespace-nowrap min-w-max">
             <thead>
               <tr class="bg-slate-100/70 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 text-xs font-mono uppercase tracking-wider">
-                <th class="p-2.5 text-center w-14 min-w-[56px]">${t("robust_th_seq")}</th>
-                <th class="p-2.5 min-w-[160px]">${t("robust_th_model")}</th>
-                <th class="p-2.5 text-center min-w-[90px]">${t("robust_th_prob")}</th>
-                <th class="p-2.5 text-center min-w-[120px]">${t("robust_th_delta_ll")}</th>
+                <th class="p-2.5 text-center w-14 min-w-[56px]">${escapeHtml(t("robust_th_seq"))}</th>
+                <th class="p-2.5 min-w-[160px]">${escapeHtml(t("robust_th_model"))}</th>
+                <th class="p-2.5 text-center min-w-[90px]">${escapeHtml(t("robust_th_prob"))}</th>
+                <th class="p-2.5 text-center min-w-[120px]">${escapeHtml(t("robust_th_delta_ll"))}</th>
                 ${probeHeadersHtml}
               </tr>
             </thead>
@@ -1869,89 +2057,138 @@ function renderRobustAttribution(robust) {
     `;
   }
 
-  // 4. Build Top Competitor Head-to-Head Table Rows (single line, no ugly stacked divs)
-  const rowsHtml = robust.probe_breakdown.map((item, idx) => {
-    const probeMeta = PROBE_I18N[item.probe_id];
-    const probeTitle = probeMeta ? (currentLang === "en" ? probeMeta.en_title : probeMeta.zh_title) : item.probe_id;
-    
-    let tierBadge = "";
-    if (item.stability_tier === "High") {
-      tierBadge = `
-        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 whitespace-nowrap">
-          <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>
-          <span>${t("robust_tier_high")}</span>
-        </span>
+  // 4. Build Top Competitor Head-to-Head Table Rows (when probe_breakdown is provided)
+  let breakdownSectionHtml = "";
+  if (hasProbeBreakdown) {
+    const rowsHtml = robust.probe_breakdown.map((item, idx) => {
+      const probeMeta = PROBE_I18N[item.probe_id];
+      const probeTitle = probeMeta ? (currentLang === "en" ? probeMeta.en_title : probeMeta.zh_title) : item.probe_id;
+
+      let tierBadge = "";
+      if (item.stability_tier === "High") {
+        tierBadge = `
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 whitespace-nowrap">
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>
+            <span>${escapeHtml(t("robust_tier_high"))}</span>
+          </span>
+        `;
+      } else if (item.stability_tier === "Moderate") {
+        tierBadge = `
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 border border-sky-300 dark:border-sky-800 whitespace-nowrap">
+            <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+            <span>${escapeHtml(t("robust_tier_mod"))}</span>
+          </span>
+        `;
+      } else {
+        tierBadge = `
+          <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800 whitespace-nowrap">
+            <svg class="w-3 h-3 text-amber-600 dark:text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+            <span>${escapeHtml(t("robust_tier_vol"))}</span>
+          </span>
+        `;
+      }
+
+      const weightVal = Number(item.effective_weight !== undefined ? item.effective_weight : (item.weight !== undefined ? item.weight : 1.0));
+      const downsideVal = item.downside_tail_pct !== undefined ? item.downside_tail_pct : 0;
+      const weightColor = item.is_volatile
+        ? "text-amber-600 dark:text-amber-400 font-bold"
+        : "text-slate-800 dark:text-slate-200 font-bold";
+      const downsideColor = downsideVal > 30
+        ? "text-rose-600 dark:text-rose-400 font-bold"
+        : "text-slate-600 dark:text-slate-400";
+
+      const favoredModel = item.favored_model || "-";
+      const deltaVal = item.delta_ll !== undefined ? Math.abs(item.delta_ll).toFixed(2) : "0.00";
+      const isTopFavored = (favoredModel === robust.top_model);
+      const favoredClass = isTopFavored
+        ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+        : "text-indigo-600 dark:text-indigo-400 font-semibold";
+
+      return `
+        <tr class="border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+          <td class="p-2.5 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold whitespace-nowrap">
+            #${idx + 1}
+          </td>
+          <td class="p-2.5 font-mono text-xs sm:text-sm whitespace-nowrap">
+            <span class="font-bold text-slate-800 dark:text-slate-200" title="${escapeHtml(probeTitle)}">${escapeHtml(item.probe_id)}</span>
+            <span class="text-xs text-slate-400 dark:text-slate-500 font-sans ml-1.5">(${escapeHtml(probeTitle)})</span>
+          </td>
+          <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${favoredClass} whitespace-nowrap">
+            <span>${escapeHtml(favoredModel)}</span>
+            <span class="text-[11px] opacity-80 ml-1">(+${deltaVal})</span>
+          </td>
+          <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${downsideColor} whitespace-nowrap">
+            ${escapeHtml(downsideVal)}%
+          </td>
+          <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${weightColor} whitespace-nowrap">
+            ${weightVal.toFixed(3)}
+          </td>
+          <td class="p-2.5 text-center whitespace-nowrap">
+            ${tierBadge}
+          </td>
+        </tr>
       `;
-    } else if (item.stability_tier === "Moderate") {
-      tierBadge = `
-        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 border border-sky-300 dark:border-sky-800 whitespace-nowrap">
-          <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
-          <span>${t("robust_tier_mod")}</span>
-        </span>
-      `;
-    } else {
-      tierBadge = `
-        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800 whitespace-nowrap">
-          <svg class="w-3 h-3 text-amber-600 dark:text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
-          <span>${t("robust_tier_vol")}</span>
-        </span>
-      `;
-    }
+    }).join("");
 
-    const weightColor = item.is_volatile
-      ? "text-amber-600 dark:text-amber-400 font-bold"
-      : "text-slate-800 dark:text-slate-200 font-bold";
-
-    const downsideColor = item.downside_tail_pct > 30
-      ? "text-rose-600 dark:text-rose-400 font-bold"
-      : "text-slate-600 dark:text-slate-400";
-
-    const favoredModel = item.favored_model || "-";
-    const deltaVal = item.delta_ll !== undefined ? Math.abs(item.delta_ll).toFixed(2) : "0.00";
-    const isTopFavored = (favoredModel === robust.top_model);
-    const favoredClass = isTopFavored
-      ? "text-emerald-700 dark:text-emerald-400 font-semibold"
-      : "text-indigo-600 dark:text-indigo-400 font-semibold";
-
-    return `
-      <tr class="border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
-        <td class="p-2.5 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold whitespace-nowrap">
-          #${idx + 1}
-        </td>
-        <td class="p-2.5 font-mono text-xs sm:text-sm whitespace-nowrap">
-          <span class="font-bold text-slate-800 dark:text-slate-200" title="${probeTitle}">${item.probe_id}</span>
-          <span class="text-xs text-slate-400 dark:text-slate-500 font-sans ml-1.5">(${probeTitle})</span>
-        </td>
-        <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${favoredClass} whitespace-nowrap">
-          <span>${favoredModel}</span>
-          <span class="text-[11px] opacity-80 ml-1">(+${deltaVal})</span>
-        </td>
-        <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${downsideColor} whitespace-nowrap">
-          ${item.downside_tail_pct}%
-        </td>
-        <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${weightColor} whitespace-nowrap">
-          ${item.effective_weight.toFixed(3)}
-        </td>
-        <td class="p-2.5 text-center whitespace-nowrap">
-          ${tierBadge}
-        </td>
-      </tr>
+    breakdownSectionHtml = `
+      <!-- Top Competitor Breakdown Table -->
+      <div class="space-y-2 pt-1">
+        <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+          ${escapeHtml(t("robust_breakdown_title"))}
+        </h4>
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table class="w-full text-left text-xs sm:text-sm border-collapse whitespace-nowrap min-w-max">
+            <thead>
+              <tr class="bg-slate-100/70 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 text-xs font-mono uppercase tracking-wider">
+                <th class="p-2.5 text-center w-12">${escapeHtml(t("robust_th_seq"))}</th>
+                <th class="p-2.5">${escapeHtml(t("robust_th_probe_id"))}</th>
+                <th class="p-2.5 text-center">${escapeHtml(t("robust_th_favored"))}</th>
+                <th class="p-2.5 text-center">${escapeHtml(t("robust_th_downside"))}</th>
+                <th class="p-2.5 text-center">${escapeHtml(t("robust_th_weight"))}</th>
+                <th class="p-2.5 text-center">${escapeHtml(t("robust_th_tier"))}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </div>
     `;
-  }).join("");
+  }
+
+  const statusBadgeHtml = robust.is_verdict_flipped
+    ? `<span class="text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">${escapeHtml(t("robust_badge_flipped"))}</span>`
+    : `<span class="text-xs px-2.5 py-0.5 rounded-full font-sans font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">${escapeHtml(t("robust_badge_confirmed"))}</span>`;
+
+  const methodBadgeHtml = robust.calibration_method === "log_linear_pooling"
+    ? `<span class="hidden sm:inline-flex text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">${escapeHtml(t("robust_method_llp"))}</span>`
+    : "";
+
+  const explanationText = currentLang === "en" ? robust.explanation_en : robust.explanation_zh;
+  const explanationHtml = explanationText
+    ? `<p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 leading-relaxed font-sans">${escapeHtml(explanationText)}</p>`
+    : "";
 
   container.innerHTML = `
     <div class="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5 shadow-xs transition-colors duration-200">
       <!-- Header row -->
-      <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/80 pb-3">
         <div class="flex items-center gap-2">
           <h3 class="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-            ${t("robust_title")}
+            ${escapeHtml(t("robust_title"))}
           </h3>
-          <button type="button" onclick="window.switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-robust-tournament')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer p-0.5" title="${t('robust_view_theory')}">
+          <button type="button" onclick="window.switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-robust-tournament')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer p-0.5" title="${escapeHtml(t('robust_view_theory'))}">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
           </button>
         </div>
+        <div class="flex items-center gap-2">
+          ${methodBadgeHtml}
+          ${statusBadgeHtml}
+        </div>
       </div>
+
+      ${explanationHtml}
 
       <!-- Comparison Columns: Robust Top 5 vs Raw Top 5 -->
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1961,10 +2198,10 @@ function renderRobustAttribution(robust) {
             <div class="flex items-start justify-between border-b border-slate-200/60 dark:border-slate-800/60 pb-2 gap-2">
               <div>
                 <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                  ${t("robust_col_title")}
+                  ${escapeHtml(t("robust_col_title"))}
                 </h4>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 font-sans mt-0.5">
-                  ${t("robust_col_sub")}
+                  ${escapeHtml(t("robust_col_sub"))}
                 </p>
               </div>
               <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">Top 5</span>
@@ -1981,10 +2218,10 @@ function renderRobustAttribution(robust) {
             <div class="flex items-start justify-between border-b border-slate-200/60 dark:border-slate-800/60 pb-2 gap-2">
               <div>
                 <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                  ${t("robust_raw_col_title")}
+                  ${escapeHtml(t("robust_raw_col_title"))}
                 </h4>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 font-sans mt-0.5">
-                  ${t("robust_raw_col_sub")}
+                  ${escapeHtml(t("robust_raw_col_sub"))}
                 </p>
               </div>
               <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-200/60 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">Top 5</span>
@@ -1996,32 +2233,11 @@ function renderRobustAttribution(robust) {
         </div>
       </div>
 
-      <!-- Multi-Model Pairwise Ledger -->
+      <!-- Multi-Model Calibrated Ledger -->
       ${multiModelHtml}
 
       <!-- Top Competitor Breakdown Table -->
-      <div class="space-y-2 pt-1">
-        <h4 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-          ${t("robust_breakdown_title")}
-        </h4>
-        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-          <table class="w-full text-left text-xs sm:text-sm border-collapse whitespace-nowrap min-w-max">
-            <thead>
-              <tr class="bg-slate-100/70 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 text-xs font-mono uppercase tracking-wider">
-                <th class="p-2.5 text-center w-12">${t("robust_th_seq")}</th>
-                <th class="p-2.5">${t("robust_th_probe_id")}</th>
-                <th class="p-2.5 text-center">${t("robust_th_favored")}</th>
-                <th class="p-2.5 text-center">${t("robust_th_downside")}</th>
-                <th class="p-2.5 text-center">${t("robust_th_weight")}</th>
-                <th class="p-2.5 text-center">${t("robust_th_tier")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rowsHtml}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      ${breakdownSectionHtml}
     </div>
   `;
 }
@@ -2043,7 +2259,7 @@ function renderForestPlot(
   if (!container) return;
 
   const modelColorMap = {};
-  MODELS_DATA.forEach(m => { modelColorMap[m.name] = m.color; });
+  MODELS_DATA.forEach(m => { modelColorMap[m.name] = sanitizeColor(m.color); });
 
   const sortedEntries = Object.entries(fitnessScores).sort((a, b) => b[1] - a[1]);
 
@@ -2051,15 +2267,15 @@ function renderForestPlot(
     <!-- Forest Plot Axis Scale Header & Interval Legend -->
     <div class="px-4 py-2.5 grid grid-cols-12 gap-4 text-xs text-slate-500 dark:text-slate-400 font-mono border-b border-slate-200 dark:border-slate-800/80 items-center">
       <div class="col-span-12 sm:col-span-5 font-semibold flex items-center justify-between">
-        <span>${t("forest_col_model")}</span>
+        <span>${escapeHtml(t("forest_col_model"))}</span>
         <div class="flex items-center gap-2.5 text-[11px] font-normal">
           <span class="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
             <span class="w-3 h-2 rounded-xs bg-sky-500/40 border border-sky-500 inline-block"></span>
-            <span>${t("ci_legend_68")}</span>
+            <span>${escapeHtml(t("ci_legend_68"))}</span>
           </span>
           <span class="inline-flex items-center gap-1.5 text-slate-400">
             <span class="w-3 h-0.5 bg-slate-400 inline-block"></span>
-            <span>${t("ci_legend_95")}</span>
+            <span>${escapeHtml(t("ci_legend_95"))}</span>
           </span>
         </div>
       </div>
@@ -2077,9 +2293,9 @@ function renderForestPlot(
   `;
 
   sortedEntries.forEach(([model, prob]) => {
-    const color = modelColorMap[model] || "#0284c7";
+    const color = sanitizeColor(modelColorMap[model], "#0284c7");
     const probPct = (prob * 100).toFixed(1);
-    
+
     // 95% Confidence Interval (full outer bounds)
     const ci95 = confidenceIntervals[model] || [prob, prob];
     const ci95LowPct = Math.max(0, ci95[0] * 100);
@@ -2094,13 +2310,14 @@ function renderForestPlot(
 
     const centerPct = Math.min(100, Math.max(0, prob * 100));
     const ll = logLikelihoods && logLikelihoods[model] !== undefined ? logLikelihoods[model].toFixed(2) : "-";
-    const normP = posteriors[model] !== undefined ? (posteriors[model] * 100).toFixed(1) : null;
     const mStat = modelStats[model] || {};
     const seVal = mStat.standard_error !== undefined ? mStat.standard_error : "-";
     const deltaVal = mStat.delta_ll !== undefined ? (mStat.delta_ll > 0 ? `+${mStat.delta_ll}` : `${mStat.delta_ll}`) : "-";
     const refN = mStat.ref_samples || "-";
 
     const tooltipText = `${model}: ${t("forest_tooltip_fit")} ${probPct}% | 68% CI: [${ci68LowPct.toFixed(1)}%, ${ci68HighPct.toFixed(1)}%] | 95% CI: [${ci95LowPct.toFixed(1)}%, ${ci95HighPct.toFixed(1)}%] | ΔLL: ${deltaVal} | SE: ${seVal} | N_ref: ${refN}`;
+    const safeModel = escapeHtml(model);
+    const safeTooltip = escapeHtml(tooltipText);
 
     html += `
       <div class="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-lg p-3.5 sm:p-4 grid grid-cols-12 gap-3 sm:gap-4 items-center hover:border-slate-300 dark:hover:border-slate-700 transition shadow-2xs">
@@ -2108,12 +2325,12 @@ function renderForestPlot(
         <div class="col-span-12 sm:col-span-5 flex items-center justify-between gap-2 min-w-0">
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-3.5 h-3.5 rounded-full shrink-0 shadow-xs" style="background-color: ${color}"></span>
-            <span class="font-bold text-slate-900 dark:text-white text-sm truncate" title="${model}">${model}</span>
+            <span class="font-bold text-slate-900 dark:text-white text-sm truncate" title="${safeModel}">${safeModel}</span>
           </div>
           <div class="flex items-center gap-2 font-mono shrink-0">
             <span class="text-sm font-bold text-sky-600 dark:text-sky-400">${probPct}%</span>
             <!-- Clean single 95% interval pill badge with hover explanation -->
-            <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 shadow-2xs cursor-help" title="${t("ci_legend_95")}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%] (${t("ci_legend_68")}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%])">
+            <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 shadow-2xs cursor-help" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%] (${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%])">
               [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]
             </span>
           </div>
@@ -2121,7 +2338,7 @@ function renderForestPlot(
 
         <!-- Statistical Error Bar Coordinate Strip (0% to 100%) -->
         <div class="col-span-12 sm:col-span-7">
-          <div class="relative w-full h-9 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/90 rounded-md flex items-center px-1 group cursor-default" title="${tooltipText}">
+          <div class="relative w-full h-9 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/90 rounded-md flex items-center px-1 group cursor-default" title="${safeTooltip}">
             <!-- Vertical Grid Reference Lines at 0%, 25%, 50%, 75%, 100% -->
             <div class="absolute inset-0 flex justify-between pointer-events-none opacity-25">
               <div class="border-r border-slate-400 dark:border-slate-600 h-full w-0"></div>
@@ -2132,19 +2349,19 @@ function renderForestPlot(
             </div>
 
             <!-- 95% Confidence Interval Whisker Line (Thin Whisker) -->
-            <div class="absolute h-1 rounded-full cursor-help hover:h-1.5 transition-all z-0" style="left: ${ci95LowPct}%; width: ${ci95WidthPct}%; background-color: ${color}; opacity: 0.7;" title="${t("ci_legend_95")}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute h-1 rounded-full cursor-help hover:h-1.5 transition-all z-0" style="left: ${ci95LowPct}%; width: ${ci95WidthPct}%; background-color: ${color}; opacity: 0.7;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- Left Whisker End Cap -->
-            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95LowPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${t("ci_legend_95")}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95LowPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- Right Whisker End Cap -->
-            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95HighPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${t("ci_legend_95")}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95HighPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- 68% Core Confidence Interval Pill Band (Thick Band) -->
-            <div class="absolute h-3.5 rounded-full cursor-help transition-all shadow-2xs hover:h-4.5 hover:opacity-60 z-10" style="left: ${ci68LowPct}%; width: ${ci68WidthPct}%; background-color: ${color}; opacity: 0.38; border: 1.5px solid ${color}90;" title="${t("ci_legend_68")}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%]"></div>
+            <div class="absolute h-3.5 rounded-full cursor-help transition-all shadow-2xs hover:h-4.5 hover:opacity-60 z-10" style="left: ${ci68LowPct}%; width: ${ci68WidthPct}%; background-color: ${color}; opacity: 0.38; border: 1.5px solid ${color}90;" title="${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%]"></div>
 
             <!-- Point Estimate Marker (Center Circle) -->
-            <div class="absolute w-4 h-4 rounded-full border-2 border-white dark:border-slate-950 shadow-md z-20 cursor-help transition-transform hover:scale-135" style="left: ${centerPct}%; background-color: ${color}; top: 50%; transform: translate(-50%, -50%);" title="${t("ci_point_tip")}: ${probPct}% (LL: ${ll})"></div>
+            <div class="absolute w-4 h-4 rounded-full border-2 border-white dark:border-slate-950 shadow-md z-20 cursor-help transition-transform hover:scale-135" style="left: ${centerPct}%; background-color: ${color}; top: 50%; transform: translate(-50%, -50%);" title="${escapeHtml(t("ci_point_tip"))}: ${probPct}% (LL: ${escapeHtml(ll)})"></div>
           </div>
         </div>
       </div>
@@ -2159,28 +2376,28 @@ function renderForestPlot(
       <div class="pt-3">
         <button type="button" onclick="toggleStatDetails()" class="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-sky-600 hover:text-sky-500 dark:text-sky-400 dark:hover:text-sky-300 transition cursor-pointer select-none">
           <svg id="stat-details-arrow" class="w-3.5 h-3.5 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
-          <span>${t("stat_details_toggle")}</span>
+          <span>${escapeHtml(t("stat_details_toggle"))}</span>
         </button>
 
         <div id="stat-details-panel" class="hidden mt-2.5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-2xs">
           <table class="w-full text-xs font-mono text-left divide-y divide-slate-200 dark:divide-slate-800">
             <thead class="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400">
               <tr>
-                <th class="p-2.5">${t("th_stat_model")}</th>
-                <th class="p-2.5">${t("th_stat_fitness")}</th>
-                <th class="p-2.5">${t("th_stat_ci68")}</th>
-                <th class="p-2.5">${t("th_stat_ci95")}</th>
-                <th class="p-2.5">${t("th_stat_delta_ll")}</th>
-                <th class="p-2.5">${t("th_stat_ll")}</th>
-                <th class="p-2.5">${t("th_stat_se")}</th>
-                <th class="p-2.5">${t("th_stat_nref")}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_model"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_fitness"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_ci68"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_ci95"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_delta_ll"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_ll"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_se"))}</th>
+                <th class="p-2.5">${escapeHtml(t("th_stat_nref"))}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 dark:divide-slate-800/60 text-slate-700 dark:text-slate-300">
     `;
 
     sortedEntries.forEach(([model, prob]) => {
-      const color = modelColorMap[model] || "#0284c7";
+      const color = sanitizeColor(modelColorMap[model], "#0284c7");
       const probPct = (prob * 100).toFixed(1);
       const ci95 = confidenceIntervals[model] || [prob, prob];
       const ci68 = ci68Map[model] || [prob, prob];
@@ -2194,15 +2411,15 @@ function renderForestPlot(
         <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition">
           <td class="p-2.5 font-bold flex items-center gap-1.5">
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
-            <span class="truncate">${model}</span>
+            <span class="truncate">${escapeHtml(model)}</span>
           </td>
           <td class="p-2.5 font-bold text-sky-600 dark:text-sky-400">${probPct}%</td>
           <td class="p-2.5 text-slate-800 dark:text-slate-200 font-semibold">[${(ci68[0] * 100).toFixed(1)}% ~ ${(ci68[1] * 100).toFixed(1)}%]</td>
           <td class="p-2.5 text-slate-500">[${(ci95[0] * 100).toFixed(1)}% ~ ${(ci95[1] * 100).toFixed(1)}%]</td>
-          <td class="p-2.5 ${mStat.delta_ll > 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-slate-400'}">${deltaVal}</td>
-          <td class="p-2.5 text-slate-500">${llVal}</td>
-          <td class="p-2.5 text-slate-600 dark:text-slate-400">${seVal}</td>
-          <td class="p-2.5 text-slate-600 dark:text-slate-400">${refN}</td>
+          <td class="p-2.5 ${mStat.delta_ll > 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-slate-400'}">${escapeHtml(deltaVal)}</td>
+          <td class="p-2.5 text-slate-500">${escapeHtml(llVal)}</td>
+          <td class="p-2.5 text-slate-600 dark:text-slate-400">${escapeHtml(seVal)}</td>
+          <td class="p-2.5 text-slate-600 dark:text-slate-400">${escapeHtml(refN)}</td>
         </tr>
       `;
     });
@@ -2292,6 +2509,32 @@ function renderClusterCanvas(clusterData, overrideHighlight = undefined) {
   // Active highlighted model (null if all active)
   const activeModel = overrideHighlight !== undefined ? overrideHighlight : (pcaHighlightedModel || pcaLockedModel);
 
+  // Update PCA badge with total explained variance if provided
+  const pcaBadgeEl = document.getElementById("pca-variance-badge");
+  const evr = Array.isArray(clusterData.explained_variance_ratio) && clusterData.explained_variance_ratio.length >= 2
+    ? clusterData.explained_variance_ratio
+    : null;
+  if (pcaBadgeEl) {
+    if (evr) {
+      const totalVar = (Number(evr[0]) + Number(evr[1])).toFixed(1);
+      pcaBadgeEl.textContent = `2D PCA · ${totalVar}%`;
+    } else {
+      pcaBadgeEl.textContent = "2D PCA";
+    }
+  }
+
+  // Handle clusterData.user_point === null cleanly after an evaluation
+  const pcaNoticeEl = document.getElementById("pca-user-point-notice");
+  if (pcaNoticeEl) {
+    if (cachedEvaluationData !== null && !clusterData.user_point) {
+      pcaNoticeEl.textContent = t("pca_null_user_notice");
+      pcaNoticeEl.classList.remove("hidden");
+    } else {
+      pcaNoticeEl.classList.add("hidden");
+      pcaNoticeEl.textContent = "";
+    }
+  }
+
   // Background
   ctx.fillStyle = isDark ? "#090d16" : "#f8fafc";
   ctx.fillRect(0, 0, w, h);
@@ -2340,7 +2583,7 @@ function renderClusterCanvas(clusterData, overrideHighlight = undefined) {
     minX = -0.5; maxX = 0.5; minY = -0.5; maxY = 0.5;
   }
 
-  // Generous padding so ellipses and labels never clip
+  // Generous padding so ellipses and axis labels never clip
   const spanX = Math.max(maxX - minX, 0.1);
   const spanY = Math.max(maxY - minY, 0.1);
   const padX = spanX * 0.28;
@@ -2348,17 +2591,26 @@ function renderClusterCanvas(clusterData, overrideHighlight = undefined) {
   minX -= padX; maxX += padX;
   minY -= padY; maxY += padY;
 
+  const marginLeft = 38;
+  const marginRight = 24;
+  const marginTop = 22;
+  const marginBottom = 34;
+  const plotW = Math.max(40, w - marginLeft - marginRight);
+  const plotH = Math.max(40, h - marginTop - marginBottom);
+
   function toScreen(x, y) {
-    const sx = ((x - minX) / (maxX - minX)) * (w - 70) + 35;
-    const sy = h - (((y - minY) / (maxY - minY)) * (h - 70) + 35);
+    const sx = ((x - minX) / (maxX - minX)) * plotW + marginLeft;
+    const sy = h - marginBottom - (((y - minY) / (maxY - minY)) * plotH);
     return [sx, sy];
   }
 
-  const scaleX = (w - 70) / (maxX - minX);
-  const scaleY = (h - 70) / (maxY - minY);
+  const scaleX = plotW / (maxX - minX);
+  const scaleY = plotH / (maxY - minY);
 
-  // Helper: compute covariance confidence ellipse
-  function computeConfidenceEllipse(points) {
+  // Helper: compute 95% confidence ellipse directly in SCREEN PIXEL coordinates
+  // via exact covariance transform C_px = S * C_data * S (S = diag(scaleX, scaleY))
+  // BEFORE eigen-decomposition, eliminating anisotropic aspect/rotation distortion.
+  function computeScreenConfidenceEllipse(points) {
     if (!points || points.length < 3) return null;
     const n = points.length;
     let mx = 0, my = 0;
@@ -2375,35 +2627,65 @@ function renderClusterCanvas(clusterData, overrideHighlight = undefined) {
     }
     sxx /= n; syy /= n; sxy /= n;
 
-    const trace = sxx + syy;
-    const det = sxx * syy - sxy * sxy;
-    const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det));
-    const l1 = Math.max(0.00001, trace / 2 + disc);
-    const l2 = Math.max(0.00001, trace / 2 - disc);
-    const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    // Transform 2x2 data covariance to pixel space: C_px = S * C_data * S
+    const pxx = scaleX * scaleX * sxx;
+    const pyy = scaleY * scaleY * syy;
+    const pxy = scaleX * scaleY * sxy;
 
-    const scale = 2.45; // ~95% confidence coverage
+    const trace = pxx + pyy;
+    const det = pxx * pyy - pxy * pxy;
+    const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det));
+    const l1 = Math.max(1e-6, trace / 2 + disc);
+    const l2 = Math.max(1e-6, trace / 2 - disc);
+    const angle = 0.5 * Math.atan2(2 * pxy, pxx - pyy);
+
+    const chi95Scale = 2.4477; // sqrt(chi2_{2, 0.95} = 5.9915)
     return {
       mx, my,
-      rx: Math.sqrt(l1) * scale,
-      ry: Math.sqrt(l2) * scale,
+      rxPx: Math.max(2, Math.sqrt(l1) * chi95Scale),
+      ryPx: Math.max(2, Math.sqrt(l2) * chi95Scale),
       angle: angle
     };
   }
 
+  // Draw crisp PC1 / PC2 axes and explained variance labels
+  const pc1Label = evr ? `PC1 (${Number(evr[0]).toFixed(1)}%)` : "PC1";
+  const pc2Label = evr ? `PC2 (${Number(evr[1]).toFixed(1)}%)` : "PC2";
+  ctx.save();
+  ctx.strokeStyle = isDark ? "rgba(100, 116, 139, 0.45)" : "rgba(148, 163, 184, 0.65)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(marginLeft, marginTop);
+  ctx.lineTo(marginLeft, h - marginBottom);
+  ctx.lineTo(w - marginRight, h - marginBottom);
+  ctx.stroke();
+
+  ctx.font = "600 11px JetBrains Mono, Menlo, monospace";
+  ctx.fillStyle = isDark ? "#94a3b8" : "#475569";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText(pc1Label, marginLeft + plotW / 2, h - 8);
+
+  ctx.translate(14, marginTop + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(pc2Label, 0, 0);
+  ctx.restore();
+
   pcaInteractiveElements = [];
 
-  // 2. Pass 1: Draw Confidence Region (范围)
+  // 2. Pass 1: Draw Confidence Region (95% screen-space ellipse)
   clusterData.clusters.forEach(c => {
     const isSelected = activeModel === c.model_name;
     const isMuted = activeModel !== null && !isSelected;
-    const baseColor = c.color || "#0284c7";
+    const baseColor = sanitizeColor(c.color, "#0284c7");
 
-    const ell = computeConfidenceEllipse(c.points);
+    const ell = computeScreenConfidenceEllipse(c.points);
     if (ell) {
       const [csx, csy] = toScreen(ell.mx, ell.my);
-      const sRx = Math.max(14, ell.rx * scaleX);
-      const sRy = Math.max(14, ell.ry * scaleY);
+      const sRx = ell.rxPx;
+      const sRy = ell.ryPx;
 
       ctx.save();
       ctx.translate(csx, csy);
@@ -2599,16 +2881,17 @@ function renderClusterLegend(clusterData, activeModel) {
     let html = `
       <button type="button" class="pca-legend-chip px-2.5 py-1 rounded-md text-xs font-mono font-bold transition flex items-center gap-1.5 cursor-pointer border shadow-2xs" data-model="__ALL__">
         <span class="w-2 h-2 rounded-full chip-dot"></span>
-        <span>${t("pca_legend_all")}</span>
+        <span>${escapeHtml(t("pca_legend_all"))}</span>
       </button>
     `;
 
     clusterData.clusters.forEach(c => {
-      const color = c.color || "#0284c7";
+      const color = sanitizeColor(c.color, "#0284c7");
+      const safeName = escapeHtml(c.model_name);
       html += `
-        <button type="button" class="pca-legend-chip px-2.5 py-1 rounded-md text-xs font-mono font-medium transition flex items-center gap-1.5 cursor-pointer border shadow-2xs" data-model="${c.model_name}" data-color="${color}">
+        <button type="button" class="pca-legend-chip px-2.5 py-1 rounded-md text-xs font-mono font-medium transition flex items-center gap-1.5 cursor-pointer border shadow-2xs" data-model="${safeName}" data-color="${color}">
           <span class="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs" style="background-color: ${color};"></span>
-          <span class="truncate max-w-[130px]">${c.model_name}</span>
+          <span class="truncate max-w-[130px]">${safeName}</span>
         </button>
       `;
     });
@@ -2616,7 +2899,7 @@ function renderClusterLegend(clusterData, activeModel) {
     if (clusterData.user_point) {
       html += `
         <button type="button" class="pca-legend-chip px-2.5 py-1 rounded-md text-xs font-mono font-bold transition flex items-center gap-1.5 cursor-pointer border border-amber-500/60 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400" data-model="__USER__">
-          <span>${t("pca_user_point")}</span>
+          <span>${escapeHtml(t("pca_user_point"))}</span>
         </button>
       `;
     }
@@ -2730,16 +3013,16 @@ function setupPcaCanvasListeners(canvas, clusterData) {
 
         if (nearest.type === "user") {
           tooltip.className = "absolute pointer-events-none px-3 py-1.5 rounded-lg text-xs font-mono shadow-xl border z-30 transition-all duration-75 bg-amber-50 dark:bg-slate-900 border-amber-500 text-amber-700 dark:text-amber-400";
-          tooltip.innerHTML = `<span class="font-bold">${t("pca_user_point")}</span><div class="text-[11px] text-slate-500 dark:text-slate-400">${t("pca_coord_label")}(${nearest.x.toFixed(3)}, ${nearest.y.toFixed(3)})</div>`;
+          tooltip.innerHTML = `<span class="font-bold">${escapeHtml(t("pca_user_point"))}</span><div class="text-[11px] text-slate-500 dark:text-slate-400">${escapeHtml(t("pca_coord_label"))}(${nearest.x.toFixed(3)}, ${nearest.y.toFixed(3)})</div>`;
         } else {
           tooltip.className = "absolute pointer-events-none px-3 py-1.5 rounded-lg text-xs font-mono shadow-xl border z-30 transition-all duration-75 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200";
           tooltip.innerHTML = `
             <div class="flex items-center gap-1.5 font-bold">
-              <span class="w-2.5 h-2.5 rounded-full" style="background:${nearest.color}"></span>
-              <span>${nearest.name}</span>
+              <span class="w-2.5 h-2.5 rounded-full" style="background:${sanitizeColor(nearest.color)}"></span>
+              <span>${escapeHtml(nearest.name)}</span>
             </div>
             <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              ${t("pca_coord_label")}(${nearest.x.toFixed(3)}, ${nearest.y.toFixed(3)}) | ${t("pca_samples_label")}${nearest.points_len}
+              ${escapeHtml(t("pca_coord_label"))}(${nearest.x.toFixed(3)}, ${nearest.y.toFixed(3)}) | ${escapeHtml(t("pca_samples_label"))}${escapeHtml(nearest.points_len)}
             </div>
           `;
         }
@@ -2771,23 +3054,27 @@ async function refreshDbStats() {
     cachedStats = stats;
     updateHeaderStats(stats);
 
-    document.getElementById("db-total-samples").innerText = stats.total_samples;
-    document.getElementById("db-total-tokens").innerText = (stats.token_usage?.grand_total_tokens || tokenUsage.overall?.grand_total_tokens || 96967).toLocaleString();
-    document.getElementById("db-api-calls").innerText = stats.token_usage?.recorded_api_calls || 240;
-    const posCount = stats.positional_token_count || 345;
+    document.getElementById("db-total-samples").innerText =
+      typeof stats.total_samples === "number" ? stats.total_samples.toLocaleString() : "—";
+    const totalTok = stats.token_usage?.grand_total_tokens ?? tokenUsage.overall?.grand_total_tokens;
+    document.getElementById("db-total-tokens").innerText =
+      typeof totalTok === "number" ? totalTok.toLocaleString() : "—";
+    const apiCalls = stats.token_usage?.recorded_api_calls;
+    document.getElementById("db-api-calls").innerText =
+      typeof apiCalls === "number" ? apiCalls.toLocaleString() : "—";
     const posEl = document.getElementById("db-pos-tokens");
-    if (posEl) posEl.innerText = `${posCount} ${t("db_pos_unit")}`;
+    if (posEl) posEl.innerText = formatPositionalTokenCount(stats);
     
     const tbody = document.getElementById("db-model-table-body");
     tbody.innerHTML = "";
     (tokenUsage.by_model || []).forEach(row => {
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td class="p-3 font-bold font-sans text-slate-800 dark:text-slate-200">${row.model_name}</td>
-        <td class="p-3 text-slate-700 dark:text-slate-300 font-mono">${row.sample_count}</td>
-        <td class="p-3 text-slate-500 dark:text-slate-400 font-mono">${row.prompt_tokens.toLocaleString()}</td>
-        <td class="p-3 text-slate-500 dark:text-slate-400 font-mono">${row.completion_tokens.toLocaleString()}</td>
-        <td class="p-3 text-sky-600 dark:text-sky-400 font-mono font-bold">${row.total_tokens.toLocaleString()}</td>
+        <td class="p-3 font-bold font-sans text-slate-800 dark:text-slate-200">${escapeHtml(row.model_name)}</td>
+        <td class="p-3 text-slate-700 dark:text-slate-300 font-mono">${Number(row.sample_count || 0).toLocaleString()}</td>
+        <td class="p-3 text-slate-500 dark:text-slate-400 font-mono">${Number(row.prompt_tokens || 0).toLocaleString()}</td>
+        <td class="p-3 text-slate-500 dark:text-slate-400 font-mono">${Number(row.completion_tokens || 0).toLocaleString()}</td>
+        <td class="p-3 text-sky-600 dark:text-sky-400 font-mono font-bold">${Number(row.total_tokens || 0).toLocaleString()}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -2845,6 +3132,8 @@ function closeImportModal() {
   if (modal) modal.style.display = "none";
   const input = document.getElementById("archive-file-input");
   if (input) input.value = "";
+  const tokenInput = document.getElementById("import-admin-token");
+  if (tokenInput) tokenInput.value = "";
 }
 
 async function onArchiveFileSelected(inputEl) {
@@ -2852,13 +3141,18 @@ async function onArchiveFileSelected(inputEl) {
   if (!file) return;
 
   const mode = document.getElementById("import-mode-select")?.value || "merge";
+  const adminToken = (document.getElementById("import-admin-token")?.value || "").trim();
   closeImportModal();
   showToast(t("toast_importing"), "info");
 
   try {
+    const headers = { "Content-Type": "application/zip" };
+    if (adminToken) {
+      headers["X-Admin-Token"] = adminToken;
+    }
     const res = await fetch(`/api/archive/import?mode=${encodeURIComponent(mode)}`, {
       method: "POST",
-      headers: { "Content-Type": "application/zip" },
+      headers,
       body: file
     });
     const data = await res.json();
@@ -3193,15 +3487,15 @@ function initCustomDropdown(selectId) {
     if (!labelDiv) return;
     const selOpt = sel.options[sel.selectedIndex];
     if (!selOpt) {
-      labelDiv.innerHTML = `<span class="text-slate-400">Select...</span>`;
+      labelDiv.innerHTML = `<span class="text-slate-400">${escapeHtml(t("dropdown_select_placeholder"))}</span>`;
       return;
     }
     const rawText = selOpt.textContent || selOpt.value;
     const match = rawText.match(/^(.*?)\s*\((.*?)\)$/);
     if (match) {
-      labelDiv.innerHTML = `<span class="font-medium text-slate-800 dark:text-slate-200 truncate">${match[1]}</span><span class="text-[11px] font-mono text-slate-400 dark:text-slate-500 hidden sm:inline truncate">(${match[2]})</span>`;
+      labelDiv.innerHTML = `<span class="font-medium text-slate-800 dark:text-slate-200 truncate">${escapeHtml(match[1])}</span><span class="text-[11px] font-mono text-slate-400 dark:text-slate-500 hidden sm:inline truncate">(${escapeHtml(match[2])})</span>`;
     } else {
-      labelDiv.innerHTML = `<span class="font-medium text-slate-800 dark:text-slate-200 truncate">${rawText}</span>`;
+      labelDiv.innerHTML = `<span class="font-medium text-slate-800 dark:text-slate-200 truncate">${escapeHtml(rawText)}</span>`;
     }
   }
 
@@ -3273,7 +3567,7 @@ async function loadProbeMatrixData(probeId) {
                         (tierVal === "A" ? "text-emerald-600 dark:text-emerald-400" :
                         (tierVal === "B" ? "text-sky-600 dark:text-sky-400" :
                         (tierVal === "C" ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400")));
-      kpiMdi.innerHTML = `<span class="${tierColor}">${mdiVal}</span> <span class="text-xs px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 ${tierColor} ml-1">${tierVal}</span>`;
+      kpiMdi.innerHTML = `<span class="${tierColor}">${escapeHtml(mdiVal)}</span> <span class="text-xs px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 ${tierColor} ml-1">${escapeHtml(tierVal)}</span>`;
     }
 
     if (kpiMean) kpiMean.textContent = `+${(currentMatrixData.overall_avg_margin * 100).toFixed(1)}%`;
@@ -3284,8 +3578,8 @@ async function loadProbeMatrixData(probeId) {
       const m1 = getModelDisplayName(p[0]) || "--";
       const m2 = getModelDisplayName(p[1]) || "--";
       const val = (currentMatrixData.min_bottleneck_margin * 100).toFixed(1);
-      kpiBneck.innerHTML = `<span>${m1} vs ${m2}</span><span class="block text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">(${val}%)</span>`;
-      kpiBneck.title = `${p[0]} vs ${p[1]} (${val}%)`;
+      kpiBneck.innerHTML = `<span>${escapeHtml(m1)} vs ${escapeHtml(m2)}</span><span class="block text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">(${escapeHtml(val)}%)</span>`;
+      kpiBneck.title = `${p[0] || "--"} vs ${p[1] || "--"} (${val}%)`;
     }
     if (kpiInv) kpiInv.textContent = `${currentMatrixData.inversions_count}`;
 
@@ -3409,16 +3703,33 @@ function renderMatrixHeatmapTable() {
   const table = document.getElementById("matrix-heatmap-table");
   if (!table || !currentMatrixData || !currentMatrixData.models) return;
 
+  if (!matrixHeatmapClickBound) {
+    matrixHeatmapClickBound = true;
+    table.addEventListener("click", (e) => {
+      const cell = e.target.closest("td.matrix-pair-cell");
+      if (!cell) return;
+      const mA = cell.getAttribute("data-model-a");
+      const mB = cell.getAttribute("data-model-b");
+      if (mA && mB) {
+        selectPairFromTable(mA, mB);
+      }
+    });
+  }
+
   const models = currentMatrixData.models;
   const matrix = currentMatrixData.matrix;
+  const tipMedLabel = t("matrix_tip_median");
+  const tipWinLabel = t("matrix_tip_winrate");
+  const tipSpread50Label = t("matrix_tip_spread50");
+  const tipSpread90Label = t("matrix_tip_spread90");
 
   // Header
   let html = `<thead class="bg-slate-100 dark:bg-slate-800/80 text-[11px] sticky top-0 z-10">`;
   html += `<tr>`;
-  html += `<th class="p-2 text-left font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-100 dark:bg-slate-800">True \\ Comp</th>`;
+  html += `<th class="p-2 text-left font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-100 dark:bg-slate-800">${escapeHtml(t("matrix_th_corner"))}</th>`;
   models.forEach(m => {
     const shortName = getModelDisplayName(m).split(" ")[0];
-    html += `<th class="p-1.5 text-center font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 min-w-[70px]" title="${m}">${shortName}</th>`;
+    html += `<th class="p-1.5 text-center font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 min-w-[70px]" title="${escapeHtml(m)}">${escapeHtml(shortName)}</th>`;
   });
   html += `</tr></thead>`;
 
@@ -3427,7 +3738,7 @@ function renderMatrixHeatmapTable() {
   models.forEach(mA => {
     const dNameA = getModelDisplayName(mA).split(" ")[0];
     html += `<tr>`;
-    html += `<td class="p-2 font-bold text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-50 dark:bg-slate-900 truncate max-w-[120px]" title="${mA}">${dNameA}</td>`;
+    html += `<td class="p-2 font-bold text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-50 dark:bg-slate-900 truncate max-w-[120px]" title="${escapeHtml(mA)}">${escapeHtml(dNameA)}</td>`;
 
     models.forEach(mB => {
       if (mA === mB) {
@@ -3453,7 +3764,13 @@ function renderMatrixHeatmapTable() {
 
           const medPct = (med * 100).toFixed(0);
           const winDec = Number(win).toFixed(2);
-          html += `<td onclick="selectPairFromTable('${mA}', '${mB}')" class="p-1.5 text-center cursor-pointer hover:ring-2 hover:ring-indigo-500 border border-slate-200 dark:border-slate-800 transition ${bgClass}" title="${mA} vs ${mB}&#10;Median: ${(med * 100).toFixed(1)}%&#10;Win Rate: ${winDec}&#10;50% Spread: [${(pair.iqr_range[0] * 100).toFixed(1)}%, ${(pair.iqr_range[1] * 100).toFixed(1)}%]&#10;90% Spread: [${(pair.p05_p95_range[0] * 100).toFixed(1)}%, ${(pair.p05_p95_range[1] * 100).toFixed(1)}%]">
+          const iqr0 = pair.iqr_range ? (pair.iqr_range[0] * 100).toFixed(1) : "--";
+          const iqr1 = pair.iqr_range ? (pair.iqr_range[1] * 100).toFixed(1) : "--";
+          const p05 = pair.p05_p95_range ? (pair.p05_p95_range[0] * 100).toFixed(1) : "--";
+          const p95 = pair.p05_p95_range ? (pair.p05_p95_range[1] * 100).toFixed(1) : "--";
+          const cellTitle = `${mA} vs ${mB}\n${tipMedLabel}: ${(med * 100).toFixed(1)}%\n${tipWinLabel}: ${winDec}\n${tipSpread50Label}: [${iqr0}%, ${iqr1}%]\n${tipSpread90Label}: [${p05}%, ${p95}%]`;
+
+          html += `<td data-model-a="${escapeHtml(mA)}" data-model-b="${escapeHtml(mB)}" class="matrix-pair-cell p-1.5 text-center cursor-pointer hover:ring-2 hover:ring-indigo-500 border border-slate-200 dark:border-slate-800 transition ${bgClass}" title="${escapeHtml(cellTitle)}">
             <span class="block">${med >= 0 ? "+" : ""}${medPct}%</span>
             <span class="block text-[10px] opacity-75 font-mono">${winDec}</span>
           </td>`;
@@ -3506,15 +3823,47 @@ async function runSingleProbeTest() {
     if (!resultCard) return;
     resultCard.classList.remove("hidden");
 
+    const invalidWarnEl = document.getElementById("live-invalid-warning");
+    const validBodyEl = document.getElementById("live-valid-body");
+
+    if (data.is_valid === false) {
+      if (invalidWarnEl) {
+        invalidWarnEl.textContent = t("matrix_live_invalid_warn");
+        invalidWarnEl.classList.remove("hidden");
+      }
+      if (validBodyEl) validBodyEl.classList.add("hidden");
+      return;
+    }
+
+    if (invalidWarnEl) {
+      invalidWarnEl.classList.add("hidden");
+      invalidWarnEl.textContent = "";
+    }
+    if (validBodyEl) validBodyEl.classList.remove("hidden");
+
     const topModelEl = document.getElementById("matrix-live-top-model");
     const paEl = document.getElementById("live-pa");
     const pbEl = document.getElementById("live-pb");
+    const fitAEl = document.getElementById("live-fit-a");
+    const fitBEl = document.getElementById("live-fit-b");
     const deltaEl = document.getElementById("live-delta");
     const outlierEl = document.getElementById("live-outlier-tag");
 
+    const fitnessMap = data.fitness || {};
+    const topFitVal = data.top_model && fitnessMap[data.top_model] !== undefined
+      ? ` (${(Number(fitnessMap[data.top_model]) * 100).toFixed(1)}%)`
+      : "";
+
     if (topModelEl) {
-      topModelEl.textContent = getModelDisplayName(data.top_model);
-      topModelEl.title = data.top_model;
+      topModelEl.textContent = `${getModelDisplayName(data.top_model)}${topFitVal}`;
+      topModelEl.title = data.top_model || "";
+    }
+
+    if (fitAEl) {
+      fitAEl.textContent = mA && fitnessMap[mA] !== undefined ? `${(Number(fitnessMap[mA]) * 100).toFixed(1)}%` : "--";
+    }
+    if (fitBEl) {
+      fitBEl.textContent = mB && fitnessMap[mB] !== undefined ? `${(Number(fitnessMap[mB]) * 100).toFixed(1)}%` : "--";
     }
 
     const diag = data.pairwise_diagnostic;
