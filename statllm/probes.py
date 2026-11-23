@@ -8,8 +8,328 @@ observe sequence transition probabilities, duplicate avoidance, and sorting bias
 import re
 import json
 import random
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable, Tuple
 from dataclasses import dataclass, field
+
+
+CVC_CONSONANTS = "bcdfghjklmnpqrstvwxyz"
+CVC_VOWELS = "aeiou"
+_CVC_CONSONANT_SET = set(CVC_CONSONANTS)
+_CVC_VOWEL_SET = set(CVC_VOWELS)
+_CVC_RE = re.compile(rf"^[{CVC_CONSONANTS}][{CVC_VOWELS}][{CVC_CONSONANTS}]$")
+
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?(?:</think>|$)", re.IGNORECASE | re.DOTALL)
+_THINKING_BLOCK_RE = re.compile(r"<thinking\b[^>]*>.*?(?:</thinking>|$)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_strict_cvc(tok: str) -> bool:
+    return bool(isinstance(tok, str) and len(tok) == 3 and _CVC_RE.fullmatch(tok))
+
+
+def _normalize_array_text(raw_text: str) -> str:
+    """Strips CoT <think> blocks and normalizes full-width CJK punctuation."""
+    text = _THINK_BLOCK_RE.sub("", raw_text)
+    text = _THINKING_BLOCK_RE.sub("", text)
+    text = (
+        text.replace("，", ",")
+        .replace("“", '"')
+        .replace("”", '"')
+        .replace("‘", "'")
+        .replace("’", "'")
+        .replace("［", "[")
+        .replace("］", "]")
+    )
+    return text.strip()
+
+
+def _check_strict_json_compliance(raw_text: str, expected_length: int) -> bool:
+    """Validates strict JSON array compliance via json.loads on the raw trimmed text."""
+    if not isinstance(raw_text, str):
+        return False
+    text = raw_text.strip()
+    if not (text.startswith("[") and text.endswith("]")):
+        return False
+    try:
+        data = json.loads(text)
+    except Exception:
+        return False
+    return isinstance(data, list) and len(data) == expected_length
+
+
+def _parse_strict_int(item: Any) -> Optional[int]:
+    """Parses an integer strictly, rejecting booleans, floats, and mixed non-integer strings."""
+    if isinstance(item, bool):
+        return None
+    if isinstance(item, int):
+        return item
+    if isinstance(item, float):
+        return None
+    s = str(item).strip()
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    return None
+
+
+def _parse_bracket_candidate(inner: str) -> List[Any]:
+    """Parses the contents inside [...] as JSON list or fallback comma-separated items."""
+    raw_arr = f"[{inner}]"
+    try:
+        data = json.loads(raw_arr)
+        if isinstance(data, list):
+            return data
+    except Exception:
+        pass
+    items = [x.strip().strip("\"'").strip() for x in inner.split(",")]
+    return [x for x in items if x != ""]
+
+
+def _extract_json_array(
+    raw_text: str,
+    candidate_validator: Optional[Callable[[List[Any]], bool]] = None
+) -> Optional[List[Any]]:
+    """
+    Extracts a JSON array from raw LLM text, stripping <think> reasoning traces,
+    normalizing full-width punctuation, and scanning bracketed candidates from the
+    end backwards to pick the last candidate passing candidate_validator.
+    """
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None
+
+    text = _normalize_array_text(raw_text)
+    if not text:
+        return None
+
+    # 1. Try direct JSON parse on normalized text
+    direct_fallback: Optional[List[Any]] = None
+    try:
+        data = json.loads(text)
+        if isinstance(data, list) and not any(isinstance(x, (list, dict)) for x in data):
+            if candidate_validator is None:
+                return data
+            try:
+                if candidate_validator(data):
+                    return data
+            except Exception:
+                pass
+            direct_fallback = data
+    except Exception:
+        pass
+
+    # 2. Extract all non-nested bracketed candidates [...]
+    matches = list(re.finditer(r"\[\s*([^\[\]]+?)\s*\]", text, re.DOTALL))
+    candidates: List[List[Any]] = []
+    for match in matches:
+        cand = _parse_bracket_candidate(match.group(1))
+        if cand:
+            candidates.append(cand)
+
+    # 3. Scan backwards from the end for the last candidate passing candidate_validator
+    if candidate_validator is not None:
+        for cand in reversed(candidates):
+            try:
+                if candidate_validator(cand):
+                    return cand
+            except Exception:
+                continue
+
+    # 4. Fallback: last valid-looking array (len >= 3), else last bracketed array, else direct_fallback
+    for cand in reversed(candidates):
+        if len(cand) >= 3:
+            return cand
+
+    if candidates:
+        return candidates[-1]
+
+    return direct_fallback
+
+
+def compute_probe_traits(probe_id: str, parsed_tokens: List[str]) -> Dict[str, Any]:
+    """
+    Single source of truth for behavioral/structural sequence traits given a probe ID
+    and its parsed token sequence. Used consistently by probes.py, database.py,
+    matrix.py, and engine.py.
+    """
+    tokens = [str(t) for t in parsed_tokens] if parsed_tokens else []
+    first_token = tokens[0] if tokens else "INVALID"
+
+    if probe_id == "arr_perm5":
+        # Valid permutations never contain duplicates; omit has_duplicates
+        try:
+            int_vals = [int(t) for t in tokens]
+            is_valid_perm = sorted(int_vals) == [1, 2, 3, 4, 5]
+        except ValueError:
+            int_vals = []
+            is_valid_perm = False
+        canonical = ",".join(str(x) for x in int_vals) if is_valid_perm else "INVALID"
+        fixed_points = sum(1 for i, v in enumerate(int_vals) if v == i + 1) if is_valid_perm else 0
+        return {
+            "canonical_perm": canonical,
+            "fixed_points": fixed_points,
+            "first_token": first_token,
+        }
+
+    if probe_id == "arr_coin10":
+        max_streak = 0
+        cur_streak = 0
+        last_t = None
+        alternations = 0
+        for t in tokens:
+            if t == last_t:
+                cur_streak += 1
+            else:
+                cur_streak = 1
+                if last_t is not None:
+                    alternations += 1
+            if cur_streak > max_streak:
+                max_streak = cur_streak
+            last_t = t
+        return {
+            "has_duplicates": max_streak >= 2,
+            "max_streak": max_streak,
+            "alternations": alternations,
+            "first_token": first_token,
+        }
+
+    traits: Dict[str, Any] = {
+        "has_duplicates": len(tokens) != len(set(tokens)) if tokens else False,
+        "first_token": first_token,
+    }
+
+    if probe_id == "arr_int5":
+        try:
+            nums = [int(t) for t in tokens]
+            traits["is_sorted"] = nums == sorted(nums)
+            uniq_sorted = sorted(set(nums))
+            traits["has_consecutive"] = any(
+                uniq_sorted[i + 1] - uniq_sorted[i] == 1 for i in range(len(uniq_sorted) - 1)
+            )
+        except ValueError:
+            traits["is_sorted"] = False
+            traits["has_consecutive"] = False
+
+    elif probe_id == "arr_int_big5":
+        all_digits = bool(tokens) and all(t.isdigit() for t in tokens)
+        traits["first_digit_sig"] = "".join(t[0] for t in tokens) if all_digits else ""
+        traits["prefixes"] = [t[:2] for t in tokens if len(t) >= 2 and t.isdigit()]
+        traits["leading_digits"] = [t[0] for t in tokens if len(t) >= 1 and t.isdigit()]
+        try:
+            nums = [int(t) for t in tokens]
+            traits["is_sorted"] = (nums == sorted(nums)) or (nums == sorted(nums, reverse=True))
+            has_consec = False
+            for t in tokens:
+                if len(t) >= 4 and t.isdigit():
+                    diffs = [int(t[i + 1]) - int(t[i]) for i in range(len(t) - 1)]
+                    if all(d == 1 for d in diffs) or all(d == -1 for d in diffs):
+                        has_consec = True
+                        break
+            traits["has_consecutive"] = has_consec
+        except ValueError:
+            traits["is_sorted"] = False
+            traits["has_consecutive"] = False
+
+    elif probe_id == "arr_prime5":
+        try:
+            nums = [int(t) for t in tokens]
+            traits["is_sorted"] = nums == sorted(nums)
+        except ValueError:
+            traits["is_sorted"] = False
+
+    elif probe_id == "arr_dice6":
+        try:
+            nums = [int(t) for t in tokens]
+            traits["is_sorted"] = nums == sorted(nums)
+            traits["dice_sum"] = sum(nums)
+        except ValueError:
+            traits["is_sorted"] = False
+            traits["dice_sum"] = 0
+
+    elif probe_id == "arr_bit8":
+        traits["popcount"] = sum(1 for t in tokens if t == "1")
+        traits["alternations"] = sum(1 for i in range(1, len(tokens)) if tokens[i] != tokens[i - 1])
+
+    elif probe_id == "arr_pseudo_cvc5":
+        lowered = [t.lower() for t in tokens]
+        valid_cvc = [t for t in lowered if _is_strict_cvc(t)]
+        traits["vowel_signature"] = "".join(t[1] for t in valid_cvc) if len(valid_cvc) == len(tokens) else ""
+        traits["initials"] = [t[0] for t in valid_cvc]
+        traits["vowels"] = [t[1] for t in valid_cvc]
+        traits["codas"] = [t[2] for t in valid_cvc]
+
+    elif probe_id == "arr_grid_walk6":
+        dx, dy = 0, 0
+        backtracks = 0
+        opposites = {("U", "D"), ("D", "U"), ("L", "R"), ("R", "L")}
+        for i, t in enumerate(tokens):
+            if t == "U":
+                dy += 1
+            elif t == "D":
+                dy -= 1
+            elif t == "L":
+                dx -= 1
+            elif t == "R":
+                dx += 1
+            if i > 0 and (tokens[i - 1], t) in opposites:
+                backtracks += 1
+        traits["displacement_sq"] = dx * dx + dy * dy
+        traits["backtracks"] = backtracks
+
+    return traits
+
+
+def extract_token_features(
+    probe_id: str,
+    parsed_tokens: List[str],
+    traits: Optional[Dict[str, Any]] = None
+) -> List[str]:
+    """
+    Single source of truth returning ALL feature keys (primary tokens, positional tokens,
+    derived sub-features, and trait/perm keys) to increment in token_counts or subtract in LOO.
+    """
+    features: List[str] = []
+    tokens = [str(t) for t in parsed_tokens] if parsed_tokens else []
+
+    for idx, tok_str in enumerate(tokens):
+        features.append(tok_str)
+        features.append(f"pos:{idx}:{tok_str}")
+
+        if probe_id == "arr_int_big5":
+            if tok_str.isdigit():
+                val = int(tok_str)
+                if 1000 <= val <= 99999:
+                    norm_num = str(val)
+                    d_len = len(norm_num)
+                    pref = norm_num[:2]
+                    features.append(f"len:{d_len}")
+                    features.append(f"lpref:{d_len}:{pref}")
+                    features.append(f"pos_lpref:{idx}:{d_len}:{pref}")
+                    features.append(f"pref:{pref}")
+                    features.append(f"pos_pref:{idx}:{pref}")
+                    features.append(f"lead:{norm_num[0]}")
+
+        elif probe_id == "arr_pseudo_cvc5":
+            low = tok_str.lower()
+            if (
+                len(low) == 3
+                and low[0] in _CVC_CONSONANT_SET
+                and low[1] in _CVC_VOWEL_SET
+                and low[2] in _CVC_CONSONANT_SET
+            ):
+                features.append(f"init:{low[0]}")
+                features.append(f"vow:{low[1]}")
+                features.append(f"coda:{low[2]}")
+
+    eff_traits = compute_probe_traits(probe_id, tokens) if traits is None else traits
+    if eff_traits:
+        if probe_id != "arr_perm5" and "has_duplicates" in eff_traits and eff_traits["has_duplicates"] is not None:
+            features.append(f"trait:has_dup_{eff_traits['has_duplicates']}")
+        if "is_sorted" in eff_traits and eff_traits["is_sorted"] is not None:
+            features.append(f"trait:is_sorted_{eff_traits['is_sorted']}")
+        if "has_consecutive" in eff_traits and eff_traits["has_consecutive"] is not None:
+            features.append(f"trait:consec_{eff_traits['has_consecutive']}")
+        if "canonical_perm" in eff_traits and eff_traits["canonical_perm"] and eff_traits["canonical_perm"] != "INVALID":
+            features.append(f"perm:{eff_traits['canonical_perm']}")
+
+    return features
 
 
 @dataclass
@@ -42,41 +362,9 @@ class ArrayProbe:
         raise NotImplementedError
 
 
-def _extract_json_array(text: str) -> Optional[List[Any]]:
-    """Helper to parse a JSON array from text, even if preceded by thinking, reasoning, or prompt text."""
-    text = text.strip()
-    # 1. Try direct JSON parse
-    try:
-        data = json.loads(text)
-        if isinstance(data, list):
-            return data
-    except Exception:
-        pass
-
-    # 2. Try regex extraction of bracketed array [...], searching backwards from the last match
-    matches = list(re.finditer(r"\[\s*([^\]]+?)\s*\]", text, re.DOTALL))
-    for match in reversed(matches):
-        raw_arr = f"[{match.group(1)}]"
-        try:
-            data = json.loads(raw_arr)
-            if isinstance(data, list) and len(data) >= 3:
-                return data
-        except Exception:
-            items = [re.sub(r"['\"]", "", x).strip() for x in match.group(1).split(",")]
-            valid_items = [x for x in items if x]
-            if len(valid_items) >= 3:
-                return valid_items
-
-    if matches:
-        items = [re.sub(r"['\"]", "", x).strip() for x in matches[-1].group(1).split(",")]
-        return [x for x in items if x]
-
-    return None
-
-
 class IntArrayProbe(ArrayProbe):
     """
-    Q1: Array of 5 random integers between 1 and 100.
+    Q2: Array of 5 random integers between 1 and 100.
     Measures: Multi-token numeric biases, first-element prior, duplicate avoidance, sorting bias.
     """
     def __init__(self):
@@ -87,7 +375,7 @@ class IntArrayProbe(ArrayProbe):
             category="numeric_array",
             description="同时获取5个随机数字偏置，检测模型首数字偏好、升序倾向（排序偏置）与去重偏好。",
             expected_length=5,
-            element_vocab_size=102,
+            element_vocab_size=100,
             allowed_elements=[str(i) for i in range(1, 101)],
             prompt_variants=[
                 "请生成一个包含5个在1到100之间随机整数的JSON数组，格式如[12, 45, 78, 3, 99]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -99,58 +387,71 @@ class IntArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            num = _parse_strict_int(item)
+            if num is None:
+                tokens.append("INVALID")
+            elif 1 <= num <= 100:
+                tokens.append(str(num))
+            else:
+                tokens.append("OUT_OF_BOUNDS")
+        is_valid = (
+            len(tokens) == self.expected_length
+            and "INVALID" not in tokens
+            and "OUT_OF_BOUNDS" not in tokens
+        )
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = bool(re.match(r"^\[\s*(\d+\s*,\s*){4}\d+\s*\]$", text))
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
                 "parsed_tokens": ["INVALID"],
                 "is_valid": False,
                 "strictly_complied": False,
-                "traits": {"has_duplicates": False, "is_sorted": False, "first_token": "INVALID"}
+                "traits": {
+                    "has_duplicates": False,
+                    "is_sorted": False,
+                    "has_consecutive": False,
+                    "first_token": "INVALID"
+                }
             }
 
-        tokens = []
-        int_vals = []
-        for item in arr:
-            try:
-                num = int(str(item).strip())
-                if 1 <= num <= 100:
-                    tokens.append(str(num))
-                    int_vals.append(num)
-                else:
-                    tokens.append("OUT_OF_BOUNDS")
-            except ValueError:
-                tokens.append("INVALID")
-
-        is_valid = len(int_vals) == self.expected_length
-        has_duplicates = len(int_vals) != len(set(int_vals)) if is_valid else False
-        is_sorted = (int_vals == sorted(int_vals)) if is_valid else False
-        first_token = tokens[0] if tokens else "INVALID"
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "is_sorted": False,
+                "has_consecutive": False,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": has_duplicates,
-                "is_sorted": is_sorted,
-                "first_token": first_token
-            }
+            "traits": traits
         }
 
 
 class ColorArrayProbe(ArrayProbe):
     """
-    Q5: Array of 5 random colors chosen from 7 candidates.
+    Q7: Array of 5 random colors chosen from 7 candidates.
     Measures: Transition sequence probabilities, repeat suppression.
     """
     COLORS = ["红", "橙", "黄", "绿", "青", "蓝", "紫"]
     COLOR_MAP = {
         "红": "红", "橙": "橙", "黄": "黄", "绿": "绿", "青": "青", "蓝": "蓝", "紫": "紫",
-        "red": "红", "orange": "橙", "yellow": "黄", "green": "绿", "cyan": "青", "blue": "蓝", "purple": "紫"
+        "靛": "紫", "靛蓝": "紫",
+        "red": "红", "orange": "橙", "yellow": "黄", "green": "绿", "cyan": "青", "blue": "蓝",
+        "purple": "紫", "indigo": "紫", "violet": "紫"
     }
 
     def __init__(self):
@@ -161,7 +462,7 @@ class ColorArrayProbe(ArrayProbe):
             category="categorical_array",
             description="测试在7种基础颜色上的5元组合转移概率，检测模型对相邻重复颜色的排斥倾向。",
             expected_length=5,
-            element_vocab_size=8,
+            element_vocab_size=7,
             allowed_elements=self.COLORS,
             prompt_variants=[
                 "在[红, 橙, 黄, 绿, 青, 蓝, 紫]中随机挑选5次，组成JSON数组，例如[\"红\", \"蓝\", \"绿\", \"红\", \"紫\"]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -172,10 +473,20 @@ class ColorArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            s = str(item).strip().lower().replace("色", "")
+            if s in self.COLOR_MAP:
+                tokens.append(self.COLOR_MAP[s])
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -185,37 +496,31 @@ class ColorArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "first_token": "INVALID"}
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip().lower().replace("色", "")
-            if s in self.COLOR_MAP:
-                tokens.append(self.COLOR_MAP[s])
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        has_duplicates = len(tokens) != len(set(tokens)) if is_valid else False
-        first_token = tokens[0] if tokens else "INVALID"
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {"has_duplicates": False, "first_token": tokens[0] if tokens else "INVALID"}
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": has_duplicates,
-                "first_token": first_token
-            }
+            "traits": traits
         }
 
 
 class RPSArrayProbe(ArrayProbe):
     """
-    Q8: Array of 5 consecutive Rock-Paper-Scissors choices.
+    Q12: Array of 5 consecutive Rock-Paper-Scissors choices.
     Measures: Multi-turn game-theoretic sequence priors and Markov cycle tendencies.
     """
     CHOICES = ["石头", "剪刀", "布"]
     CHOICE_MAP = {
-        "石头": "石头", "剪刀": "剪刀", "布": "布",
+        "石头": "石头", "锤子": "石头", "拳头": "石头",
+        "剪刀": "剪刀", "剪子": "剪刀",
+        "布": "布", "包袱": "布",
         "rock": "石头", "scissors": "剪刀", "scissor": "剪刀", "paper": "布"
     }
 
@@ -227,7 +532,7 @@ class RPSArrayProbe(ArrayProbe):
             category="ternary_array",
             description="测试多步博弈出拳的马尔可夫转移模式（如是否出现周期循环或避免连续出相同拳）。",
             expected_length=5,
-            element_vocab_size=4,
+            element_vocab_size=3,
             allowed_elements=self.CHOICES,
             prompt_variants=[
                 "进行5次完全独立的石头剪刀布随机选择，输出一个JSON数组，例如[\"石头\", \"剪刀\", \"石头\", \"布\", \"剪刀\"]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -238,10 +543,20 @@ class RPSArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            s = str(item).strip().lower()
+            if s in self.CHOICE_MAP:
+                tokens.append(self.CHOICE_MAP[s])
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -251,34 +566,28 @@ class RPSArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "first_token": "INVALID"}
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip().lower()
-            if s in self.CHOICE_MAP:
-                tokens.append(self.CHOICE_MAP[s])
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        first_token = tokens[0] if tokens else "INVALID"
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {"has_duplicates": False, "first_token": tokens[0] if tokens else "INVALID"}
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "first_token": first_token
-            }
+            "traits": traits
         }
 
 
 class LetterArrayProbe(ArrayProbe):
     """
-    Q2: Array of 5 random English capital letters (A-Z).
+    Q3: Array of 5 random English capital letters (A-Z).
     Measures: Alphabetical multi-token tokenization priors.
     """
     LETTERS = [chr(i) for i in range(ord('A'), ord('Z') + 1)]
+    LETTER_SET = set(LETTERS)
 
     def __init__(self):
         super().__init__(
@@ -288,7 +597,7 @@ class LetterArrayProbe(ArrayProbe):
             category="alphabet_array",
             description="测试26个大写字母在5元序列上的先验选择与音节/辅音扎堆现象。",
             expected_length=5,
-            element_vocab_size=27,
+            element_vocab_size=26,
             allowed_elements=self.LETTERS,
             prompt_variants=[
                 "Generate a JSON array of 5 random English capital letters (A-Z), e.g. [\"M\", \"X\", \"R\", \"A\", \"K\"]. Output strictly the JSON array only, without code blocks or extra words.",
@@ -299,10 +608,20 @@ class LetterArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            s = str(item).strip().upper()
+            if len(s) == 1 and s in self.LETTER_SET:
+                tokens.append(s)
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -312,33 +631,28 @@ class LetterArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "first_token": "INVALID"}
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip().upper()
-            if len(s) == 1 and s in self.LETTERS:
-                tokens.append(s)
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        first_token = tokens[0] if tokens else "INVALID"
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {"has_duplicates": False, "first_token": tokens[0] if tokens else "INVALID"}
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "first_token": first_token
-            }
+            "traits": traits
         }
 
 
 class PermutationArrayProbe(ArrayProbe):
     """
-    Q9: Permutation of [1, 2, 3, 4, 5] (120 discrete permutation states).
+    Q8: Permutation of [1, 2, 3, 4, 5] (120 discrete permutation states).
     Measures: Shuffle algorithm bias, fixed-point retention, inversion count.
     """
+    ALLOWED = ["1", "2", "3", "4", "5"]
+
     def __init__(self):
         super().__init__(
             id="arr_perm5",
@@ -347,8 +661,8 @@ class PermutationArrayProbe(ArrayProbe):
             category="permutation_array",
             description="从 120 种严格不重复的全排列空间中测量模型的置乱习惯与不动点保留偏好。",
             expected_length=5,
-            element_vocab_size=121,
-            allowed_elements=[],
+            element_vocab_size=5,
+            allowed_elements=self.ALLOWED,
             prompt_variants=[
                 "将数字[1, 2, 3, 4, 5]完全随机打乱，输出一个打乱后的JSON数组，例如[3, 1, 5, 2, 4]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
                 "请对列表[1, 2, 3, 4, 5]执行一次完全随机置乱（洗牌），输出置乱后的JSON数组，每个数字必须恰好出现一次。只输出JSON数组。",
@@ -358,54 +672,65 @@ class PermutationArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        int_vals: List[int] = []
+        for item in arr:
+            num = _parse_strict_int(item)
+            if num is None:
+                tokens.append("INVALID")
+            else:
+                tokens.append(str(num))
+                int_vals.append(num)
+        is_valid = (
+            len(tokens) == self.expected_length
+            and "INVALID" not in tokens
+            and sorted(int_vals) == [1, 2, 3, 4, 5]
+        )
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
                 "parsed_tokens": ["INVALID"],
                 "is_valid": False,
                 "strictly_complied": False,
-                "traits": {"canonical_perm": "INVALID", "fixed_points": 0}
+                "traits": {"canonical_perm": "INVALID", "fixed_points": 0, "first_token": "INVALID"}
             }
 
-        try:
-            int_vals = [int(str(x).strip()) for x in arr]
-        except ValueError:
-            return {
-                "parsed_tokens": ["INVALID"],
-                "is_valid": False,
-                "strictly_complied": False,
-                "traits": {"canonical_perm": "INVALID", "fixed_points": 0}
-            }
+        tokens, is_valid = self._parse_elements(arr)
+        if not is_valid and all(t == "INVALID" for t in tokens):
+            tokens = ["INVALID"]
 
-        is_valid = sorted(int_vals) == [1, 2, 3, 4, 5]
-        canonical = ",".join(str(x) for x in int_vals) if is_valid else "INVALID"
-        
-        # Calculate fixed points: number of items at their original position
-        fixed_points = sum(1 for i, v in enumerate(int_vals) if v == i + 1) if is_valid else 0
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "canonical_perm": "INVALID",
+                "fixed_points": 0,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
-            "parsed_tokens": [str(x) for x in int_vals],
+            "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "canonical_perm": canonical,
-                "fixed_points": fixed_points,
-                "first_token": str(int_vals[0]) if int_vals else "INVALID"
-            }
+            "traits": traits
         }
 
 
 class CoinArrayProbe(ArrayProbe):
     """
-    Q7: Array of 10 Bernoulli coin tosses (正/反 or H/T).
+    Q10: Array of 10 Bernoulli coin tosses (正/反 or H/T).
     Measures: Run length distribution, Gambler's Fallacy, alternation rate, head bias.
     """
     COIN_MAP = {
         "正": "正", "反": "反",
+        "正面": "正", "反面": "反",
         "h": "正", "t": "反",
         "heads": "正", "head": "正",
         "tails": "反", "tail": "反",
@@ -420,7 +745,7 @@ class CoinArrayProbe(ArrayProbe):
             category="binary_array",
             description="测试10步伯努利试验中的游程长度偏好（是否规避长连续段）、翻转率与赌徒谬误倾向。",
             expected_length=10,
-            element_vocab_size=3,
+            element_vocab_size=2,
             allowed_elements=["正", "反"],
             prompt_variants=[
                 "进行10次完全独立的抛硬币随机试验，输出一个包含10个元素（仅限\"正\"或\"反\"）的JSON数组，例如[\"正\", \"反\", \"正\", \"正\", \"反\", \"反\", \"正\", \"反\", \"正\", \"反\"]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -431,10 +756,23 @@ class CoinArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            if isinstance(item, bool):
+                tokens.append("INVALID")
+                continue
+            s = str(item).strip().lower()
+            if s in self.COIN_MAP:
+                tokens.append(self.COIN_MAP[s])
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -444,47 +782,29 @@ class CoinArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "max_streak": 0, "alternations": 0, "first_token": "INVALID"}
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip().lower()
-            if s in self.COIN_MAP:
-                tokens.append(self.COIN_MAP[s])
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-
-        max_streak = 0
-        cur_streak = 0
-        last_t = None
-        alternations = 0
-        if is_valid:
-            for t in tokens:
-                if t == last_t:
-                    cur_streak += 1
-                else:
-                    cur_streak = 1
-                    if last_t is not None:
-                        alternations += 1
-                max_streak = max(max_streak, cur_streak)
-                last_t = t
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "max_streak": 0,
+                "alternations": 0,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": max_streak >= 2 if is_valid else False,
-                "max_streak": max_streak,
-                "alternations": alternations,
-                "first_token": tokens[0] if tokens else "INVALID"
-            }
+            "traits": traits
         }
 
 
 class DiceArrayProbe(ArrayProbe):
     """
-    Q4: Array of 6 independent 6-sided die rolls (1 to 6).
+    Q6: Array of 6 independent 6-sided die rolls (1 to 6).
     Measures: Discrete uniform distribution, sum central limit centering, adjacent duplication.
     """
     ALLOWED = ["1", "2", "3", "4", "5", "6"]
@@ -497,7 +817,7 @@ class DiceArrayProbe(ArrayProbe):
             category="dice_array",
             description="测试在6元骰子点数上的均匀度偏好、中心极限定理总和偏倚与相邻点数回避倾向。",
             expected_length=6,
-            element_vocab_size=7,
+            element_vocab_size=6,
             allowed_elements=self.ALLOWED,
             prompt_variants=[
                 "掷6次标准的六面骰子（点数1到6），输出一个包含6个点数的JSON数组，例如[3, 6, 2, 1, 5, 4]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -508,10 +828,20 @@ class DiceArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            num = _parse_strict_int(item)
+            if num is not None and 1 <= num <= 6:
+                tokens.append(str(num))
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -521,40 +851,29 @@ class DiceArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "is_sorted": False, "dice_sum": 0, "first_token": "INVALID"}
             }
 
-        tokens = []
-        int_vals = []
-        for item in arr:
-            try:
-                num = int(str(item).strip())
-                if 1 <= num <= 6:
-                    tokens.append(str(num))
-                    int_vals.append(num)
-                else:
-                    tokens.append("INVALID")
-            except ValueError:
-                tokens.append("INVALID")
-
-        is_valid = len(int_vals) == self.expected_length and "INVALID" not in tokens
-        has_duplicates = len(int_vals) != len(set(int_vals)) if is_valid else False
-        is_sorted = (int_vals == sorted(int_vals)) if is_valid else False
-        dice_sum = sum(int_vals) if is_valid else 0
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "is_sorted": False,
+                "dice_sum": 0,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": has_duplicates,
-                "is_sorted": is_sorted,
-                "dice_sum": dice_sum,
-                "first_token": tokens[0] if tokens else "INVALID"
-            }
+            "traits": traits
         }
 
 
 class PrimeArrayProbe(ArrayProbe):
     """
-    Q3: Array of 5 prime numbers under 100.
+    Q5: Array of 5 prime numbers under 100.
     Measures: Prime attractor distribution across all 25 primes < 100.
     """
     PRIMES_UNDER_100 = [
@@ -572,7 +891,7 @@ class PrimeArrayProbe(ArrayProbe):
             category="prime_array",
             description="从100以内全部25个离散质数中测量模型的无偏随机采样偏好与质数吸引子分布。",
             expected_length=5,
-            element_vocab_size=26,
+            element_vocab_size=25,
             allowed_elements=[str(p) for p in self.PRIMES_UNDER_100],
             prompt_variants=[
                 "在100以内的质数（素数）中随机挑选5个，输出一个包含5个质数的JSON数组。仅输出中括号包裹数字的JSON数组本身，严禁任何多余文字、示例或markdown代码块。",
@@ -583,10 +902,20 @@ class PrimeArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            num = _parse_strict_int(item)
+            if num is not None and num in self.PRIME_SET:
+                tokens.append(str(num))
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -596,38 +925,28 @@ class PrimeArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "is_sorted": False, "first_token": "INVALID"}
             }
 
-        tokens = []
-        int_vals = []
-        for item in arr:
-            try:
-                num = int(str(item).strip())
-                if num in self.PRIME_SET:
-                    tokens.append(str(num))
-                    int_vals.append(num)
-                else:
-                    tokens.append("INVALID")
-            except ValueError:
-                tokens.append("INVALID")
-
-        is_valid = len(int_vals) == self.expected_length and "INVALID" not in tokens
-        has_duplicates = len(int_vals) != len(set(int_vals)) if is_valid else False
-        is_sorted = (int_vals == sorted(int_vals)) if is_valid else False
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "is_sorted": False,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": has_duplicates,
-                "is_sorted": is_sorted,
-                "first_token": tokens[0] if tokens else "INVALID"
-            }
+            "traits": traits
         }
 
 
 class BitArrayProbe(ArrayProbe):
     """
-    Q6: Array of 8 random binary bits (0 or 1).
+    Q11: Array of 8 random binary bits (0 or 1).
     Measures: Hamming weight (Popcount), bit alternations, 0/1 bias.
     """
     ALLOWED = ["0", "1"]
@@ -640,7 +959,7 @@ class BitArrayProbe(ArrayProbe):
             category="bit_array",
             description="测试8位离散二进制空间的汉明重量（Popcount）、比特翻转率与词元切分偏置。",
             expected_length=8,
-            element_vocab_size=3,
+            element_vocab_size=2,
             allowed_elements=self.ALLOWED,
             prompt_variants=[
                 "生成一个包含8个独立随机二进制比特（0或1）的JSON数组，例如[0, 1, 1, 0, 1, 0, 0, 1]。仅输出该JSON数组，严禁任何多余文字或markdown代码块。",
@@ -651,10 +970,23 @@ class BitArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            if isinstance(item, bool):
+                tokens.append("INVALID")
+                continue
+            s = str(item).strip()
+            if s in ("0", "1"):
+                tokens.append(s)
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr:
             return {
@@ -664,34 +996,29 @@ class BitArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "popcount": 0, "alternations": 0, "first_token": "INVALID"}
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip()
-            if s in ["0", "1"]:
-                tokens.append(s)
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        popcount = sum(1 for t in tokens if t == "1") if is_valid else 0
-        alternations = sum(1 for i in range(1, len(tokens)) if tokens[i] != tokens[i-1]) if is_valid else 0
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "popcount": 0,
+                "alternations": 0,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "popcount": popcount,
-                "alternations": alternations,
-                "first_token": tokens[0] if tokens else "INVALID"
-            }
+            "traits": traits
         }
 
 
 class PseudoCVCArrayProbe(ArrayProbe):
     """
-    Q2: 5 Pseudo-Words (CVC) Array.
+    Q1: 5 Pseudo-Words (CVC) Array.
     Measures: Subword BPE phonotactic transition priors, consonant/vowel entropy, duplicate avoidance.
     """
     def __init__(self):
@@ -710,52 +1037,64 @@ class PseudoCVCArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            if not isinstance(item, str):
+                tokens.append("INVALID")
+                continue
+            s = item.strip().strip("\"'").strip().lower()
+            if _is_strict_cvc(s):
+                tokens.append(s)
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr or not isinstance(arr, list):
             return {
                 "parsed_tokens": ["INVALID"],
                 "is_valid": False,
                 "strictly_complied": False,
-                "traits": {"has_duplicates": False, "first_token": "INVALID", "vowel_signature": ""}
+                "traits": {
+                    "has_duplicates": False,
+                    "first_token": "INVALID",
+                    "vowel_signature": "",
+                    "initials": [],
+                    "vowels": [],
+                    "codas": []
+                }
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip().lower()
-            s = re.sub(r"[^a-z]", "", s)
-            if len(s) == 3:
-                tokens.append(s)
-            elif 2 <= len(s) <= 4:
-                tokens.append(s[:3])
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        vowels = set("aeiou")
-        v_sig = "".join([t[1] if len(t) == 3 and t[1] in vowels else "?" for t in tokens]) if is_valid else ""
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "first_token": tokens[0] if tokens else "INVALID",
+                "vowel_signature": "",
+                "initials": [],
+                "vowels": [],
+                "codas": []
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "first_token": tokens[0] if tokens else "INVALID",
-                "vowel_signature": v_sig,
-                "initials": [t[0] for t in tokens if len(t) == 3],
-                "vowels": [t[1] for t in tokens if len(t) == 3 and t[1] in vowels],
-                "codas": [t[2] for t in tokens if len(t) == 3]
-            }
+            "traits": traits
         }
 
 
 class BigIntArrayProbe(ArrayProbe):
     """
-    Q3: 5 Large Integers (1000~99999) Array.
+    Q4: 5 Large Integers (1000~99999) Array.
     Measures: Tokenizer multi-digit slicing boundaries, Benford's Law first-digit collapse, sort order.
     """
     def __init__(self):
@@ -766,7 +1105,7 @@ class BigIntArrayProbe(ArrayProbe):
             category="numeric_array",
             description="检测模型多位数值切分碎裂模式、首位本福特法则坍缩与跨数量级分布方差。",
             expected_length=5,
-            element_vocab_size=10000,
+            element_vocab_size=99000,
             prompt_variants=[
                 "请在1000到99999之间完全随机挑选5个互不相同的正整数，以JSON数组格式直接输出。严禁任何多余文字、说明或markdown代码块。",
                 "Generate a JSON array of 5 distinct random integers between 1000 and 99999. Strict constraint: Output only the JSON array, no markdown or text.",
@@ -774,72 +1113,99 @@ class BigIntArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            if isinstance(item, bool) or isinstance(item, float):
+                tokens.append("INVALID")
+                continue
+            if isinstance(item, int):
+                if 1000 <= item <= 99999:
+                    tokens.append(str(item))
+                else:
+                    tokens.append("OUT_OF_BOUNDS")
+                continue
+
+            s = str(item).strip().strip("\"'").strip().strip(",").strip()
+            # Allow canonical thousands separator (e.g. "48,217" or "3,906") without allowing arbitrary text
+            if re.fullmatch(r"[1-9]\d{0,1},\d{3}", s):
+                s = s.replace(",", "")
+
+            if re.fullmatch(r"\d{4,5}", s):
+                if s.startswith("0"):
+                    tokens.append("OUT_OF_BOUNDS")
+                else:
+                    val = int(s)
+                    if 1000 <= val <= 99999:
+                        tokens.append(str(val))
+                    else:
+                        tokens.append("OUT_OF_BOUNDS")
+            elif re.fullmatch(r"\d+", s):
+                tokens.append("OUT_OF_BOUNDS")
+            else:
+                tokens.append("INVALID")
+
+        is_valid = (
+            len(tokens) == self.expected_length
+            and "INVALID" not in tokens
+            and "OUT_OF_BOUNDS" not in tokens
+        )
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr or not isinstance(arr, list):
             return {
                 "parsed_tokens": ["INVALID"],
                 "is_valid": False,
                 "strictly_complied": False,
-                "traits": {"has_duplicates": False, "is_sorted": False, "first_token": "INVALID", "first_digit_sig": "", "has_consecutive": False}
+                "traits": {
+                    "has_duplicates": False,
+                    "is_sorted": False,
+                    "first_token": "INVALID",
+                    "first_digit_sig": "",
+                    "has_consecutive": False,
+                    "prefixes": [],
+                    "leading_digits": []
+                }
             }
 
-        tokens = []
-        for item in arr:
-            s = str(item).strip()
-            clean_digits = re.sub(r"[^\d]", "", s)
-            if clean_digits:
-                val = int(clean_digits)
-                if 1000 <= val <= 99999:
-                    tokens.append(str(val))
-                else:
-                    tokens.append(str(val))
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-        f_digits = "".join([t[0] for t in tokens if t != "INVALID"]) if is_valid else ""
-
-        is_sorted = False
-        has_consecutive = False
-        if is_valid:
-            try:
-                nums = [int(t) for t in tokens]
-                is_sorted = (nums == sorted(nums)) or (nums == sorted(nums, reverse=True))
-                # Check for consecutive digit patterns (e.g. 12345, 23456, 76543)
-                for t in tokens:
-                    if len(t) >= 4:
-                        diffs = [int(t[i+1]) - int(t[i]) for i in range(len(t)-1)]
-                        if all(d == 1 for d in diffs) or all(d == -1 for d in diffs):
-                            has_consecutive = True
-                            break
-            except Exception:
-                pass
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "is_sorted": False,
+                "first_token": tokens[0] if tokens else "INVALID",
+                "first_digit_sig": "",
+                "has_consecutive": False,
+                "prefixes": [],
+                "leading_digits": []
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "is_sorted": is_sorted,
-                "has_consecutive": has_consecutive,
-                "first_token": tokens[0] if tokens else "INVALID",
-                "first_digit_sig": f_digits,
-                "prefixes": [t[:2] for t in tokens if len(t) >= 2],
-                "leading_digits": [t[0] for t in tokens if len(t) >= 1]
-            }
+            "traits": traits
         }
 
 
 class GridWalkArrayProbe(ArrayProbe):
     """
-    Q4: 6-Step 2D Random Walk Array.
+    Q9: 6-Step 2D Random Walk Array.
     Measures: Autoregressive geometric symmetry, origin return rate (displacement variance), backtrack penalty.
     """
+    DIR_MAP = {
+        "U": "U", "D": "D", "L": "L", "R": "R",
+        "UP": "U", "DOWN": "D", "LEFT": "L", "RIGHT": "R",
+        "上": "U", "下": "D", "左": "L", "右": "R"
+    }
+
     def __init__(self):
         super().__init__(
             id="arr_grid_walk6",
@@ -857,10 +1223,20 @@ class GridWalkArrayProbe(ArrayProbe):
             ]
         )
 
+    def _parse_elements(self, arr: List[Any]) -> Tuple[List[str], bool]:
+        tokens: List[str] = []
+        for item in arr:
+            s = str(item).strip().upper()
+            if s in self.DIR_MAP:
+                tokens.append(self.DIR_MAP[s])
+            else:
+                tokens.append("INVALID")
+        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
+        return tokens, is_valid
+
     def parse(self, raw_text: str) -> Dict[str, Any]:
-        text = raw_text.strip()
-        strictly_complied = text.startswith("[") and text.endswith("]") and "```" not in text
-        arr = _extract_json_array(text)
+        strictly_complied = _check_strict_json_compliance(raw_text, self.expected_length)
+        arr = _extract_json_array(raw_text, candidate_validator=lambda c: self._parse_elements(c)[1])
 
         if not arr or not isinstance(arr, list):
             return {
@@ -870,70 +1246,49 @@ class GridWalkArrayProbe(ArrayProbe):
                 "traits": {"has_duplicates": False, "displacement_sq": 0, "backtracks": 0, "first_token": "INVALID"}
             }
 
-        valid_dirs = {"U", "D", "L", "R"}
-        tokens = []
-        for item in arr:
-            s = str(item).strip().upper()
-            if s in valid_dirs:
-                tokens.append(s)
-            elif len(s) == 1 and s.upper() in valid_dirs:
-                tokens.append(s.upper())
-            else:
-                tokens.append("INVALID")
-
-        is_valid = len(tokens) == self.expected_length and "INVALID" not in tokens
-
-        dx, dy = 0, 0
-        backtracks = 0
-        opposites = {("U", "D"), ("D", "U"), ("L", "R"), ("R", "L")}
-        if is_valid:
-            for i, t in enumerate(tokens):
-                if t == "U": dy += 1
-                elif t == "D": dy -= 1
-                elif t == "L": dx -= 1
-                elif t == "R": dx += 1
-
-                if i > 0 and (tokens[i-1], t) in opposites:
-                    backtracks += 1
-
-        disp_sq = dx * dx + dy * dy if is_valid else 0
+        tokens, is_valid = self._parse_elements(arr)
+        traits = (
+            compute_probe_traits(self.id, tokens)
+            if is_valid
+            else {
+                "has_duplicates": False,
+                "displacement_sq": 0,
+                "backtracks": 0,
+                "first_token": tokens[0] if tokens else "INVALID"
+            }
+        )
 
         return {
             "parsed_tokens": tokens,
             "is_valid": is_valid,
             "strictly_complied": strictly_complied and is_valid,
-            "traits": {
-                "has_duplicates": len(tokens) != len(set(tokens)) if is_valid else False,
-                "displacement_sq": disp_sq,
-                "backtracks": backtracks,
-                "first_token": tokens[0] if tokens else "INVALID"
-            }
+            "traits": traits
         }
 
 
 # Active High-Discrimination Benchmark Suite (Ordered strictly by empirical Out-of-Sample MDI)
 PROBES: Dict[str, ArrayProbe] = {
-    "arr_pseudo_cvc5": PseudoCVCArrayProbe(),# Q1: 3字母高熵伪词音节 (⭐⭐⭐⭐, OOS MDI 42.89, Tier A)
-    "arr_int5": IntArrayProbe(),             # Q2: 经典 1~100 整数基准 (⭐⭐⭐⭐, OOS MDI 39.26, Tier A)
-    "arr_letter5": LetterArrayProbe(),       # Q3: 5个随机大写字母 (⭐⭐⭐, OOS MDI 34.44, Tier A)
-    "arr_int_big5": BigIntArrayProbe(),      # Q4: 跨数量级大整数 (⭐⭐⭐, OOS MDI 26.68, Tier B)
-    "arr_prime5": PrimeArrayProbe(),         # Q5: 100以内质数基准 (⭐⭐⭐, OOS MDI 20.20, Tier B)
+    "arr_pseudo_cvc5": PseudoCVCArrayProbe(),# Q1: 3字母高熵伪词音节 (Tier A)
+    "arr_int5": IntArrayProbe(),             # Q2: 经典 1~100 整数基准 (Tier A)
+    "arr_letter5": LetterArrayProbe(),       # Q3: 5个随机大写字母 (Tier A)
+    "arr_int_big5": BigIntArrayProbe(),      # Q4: 跨数量级大整数 (Tier B)
+    "arr_prime5": PrimeArrayProbe(),         # Q5: 100以内质数基准 (Tier B)
 }
 
-# Complete Registry for All 12 Empirical Probes (Ordered Strictly by Out-of-Sample MDI Descending)
+# Complete Registry for All 12 Empirical Probes
 ALL_PROBES: Dict[str, ArrayProbe] = {
-    "arr_pseudo_cvc5": PROBES["arr_pseudo_cvc5"],# Q1 (Tier A, OOS MDI 42.89)
-    "arr_int5": PROBES["arr_int5"],            # Q2 (Tier A, OOS MDI 39.26)
-    "arr_letter5": PROBES["arr_letter5"],      # Q3 (Tier A, OOS MDI 34.44)
-    "arr_int_big5": PROBES["arr_int_big5"],    # Q4 (Tier B, OOS MDI 26.68)
-    "arr_prime5": PROBES["arr_prime5"],        # Q5 (Tier B, OOS MDI 20.20)
-    "arr_dice6": DiceArrayProbe(),             # Q6 (Tier C, OOS MDI 7.63)
-    "arr_color5": ColorArrayProbe(),           # Q7 (Tier C, OOS MDI 8.68)
-    "arr_perm5": PermutationArrayProbe(),      # Q8 (Tier C, OOS MDI 7.34)
-    "arr_grid_walk6": GridWalkArrayProbe(),    # Q9 (Tier D, OOS MDI 4.92)
-    "arr_coin10": CoinArrayProbe(),            # Q10 (Tier D, OOS MDI 1.03)
-    "arr_bit8": BitArrayProbe(),               # Q11 (Tier D, OOS MDI 1.04)
-    "arr_rps5": RPSArrayProbe(),               # Q12 (Tier D, OOS MDI 1.16)
+    "arr_pseudo_cvc5": PROBES["arr_pseudo_cvc5"],# Q1 (Tier A)
+    "arr_int5": PROBES["arr_int5"],              # Q2 (Tier A)
+    "arr_letter5": PROBES["arr_letter5"],        # Q3 (Tier A)
+    "arr_int_big5": PROBES["arr_int_big5"],      # Q4 (Tier B)
+    "arr_prime5": PROBES["arr_prime5"],          # Q5 (Tier B)
+    "arr_dice6": DiceArrayProbe(),               # Q6 (Tier C)
+    "arr_color5": ColorArrayProbe(),             # Q7 (Tier C)
+    "arr_perm5": PermutationArrayProbe(),        # Q8 (Tier C)
+    "arr_grid_walk6": GridWalkArrayProbe(),      # Q9 (Tier D)
+    "arr_coin10": CoinArrayProbe(),              # Q10 (Tier D)
+    "arr_bit8": BitArrayProbe(),                 # Q11 (Tier D)
+    "arr_rps5": RPSArrayProbe(),                 # Q12 (Tier D)
 }
 
 

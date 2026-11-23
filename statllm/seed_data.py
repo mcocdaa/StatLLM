@@ -1,15 +1,16 @@
 """
-StatLLM Baseline Seed Data Generator for Array Probes.
+StatLLM Synthetic Test Fixture Seed Data Generator for Array Probes.
 
-Initializes baseline benchmark distributions across modern LLMs,
-including Grok-4.7, DeepSeek-V4.1-Flash, GPT-5.6-Luna, Claude-3.5-Sonnet, Gemini-2.0, and Qwen-2.5.
+NOTE (AGENTS.md Invariant #1):
+This module generates synthetic test fixtures exclusively for unit/integration tests and
+offline development. Production empirical baselines in `statllm.db` must 100% originate
+from real LLM API calls and must never be overwritten with synthetic data.
 """
 
 import json
 import numpy as np
-from typing import Dict, Any, List
 from statllm.database import Database
-from statllm.probes import PROBES, ALL_PROBES
+from statllm.probes import ALL_PROBES, compute_probe_traits
 
 
 MODELS_META = [
@@ -51,11 +52,20 @@ MODELS_META = [
     }
 ]
 
-# Empirical array preferences
+# Synthetic test fixture array preferences covering all 12 probes (including Q1, Q4, Q9)
 MODEL_ARRAY_PREFERENCES = {
     "Grok-4.7": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"kiv": 0.22, "zop": 0.18, "bex": 0.14, "vum": 0.12, "dak": 0.10, "tov": 0.09, "riz": 0.08, "wep": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"27": 0.22, "44": 0.18, "83": 0.12, "5": 0.10, "61": 0.10, "63": 0.08, "89": 0.08, "8": 0.06, "91": 0.06},
+            "has_dup": False,
+            "is_sorted": False
+        },
+        "arr_int_big5": {
+            "token_bias": {"27481": 0.20, "44912": 0.16, "83105": 0.14, "5192": 0.12, "61847": 0.12, "3729": 0.10, "89413": 0.08, "19402": 0.08},
             "has_dup": False,
             "is_sorted": False
         },
@@ -74,6 +84,10 @@ MODEL_ARRAY_PREFERENCES = {
         "arr_perm5": {
             "perms": {"4,1,5,3,2": 0.35, "3,5,1,4,2": 0.35, "2,5,1,4,3": 0.30}
         },
+        "arr_grid_walk6": {
+            "token_bias": {"R": 0.34, "U": 0.30, "L": 0.20, "D": 0.16},
+            "has_dup": True
+        },
         "arr_coin10": {
             "token_bias": {"正": 0.55, "反": 0.45}
         },
@@ -88,8 +102,17 @@ MODEL_ARRAY_PREFERENCES = {
         }
     },
     "DeepSeek-V4.1-Flash": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"bem": 0.22, "lod": 0.18, "fep": 0.14, "nug": 0.12, "mib": 0.10, "sot": 0.09, "pul": 0.08, "caz": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"66": 0.24, "88": 0.20, "18": 0.16, "55": 0.12, "99": 0.10, "24": 0.08, "7": 0.05, "33": 0.05},
+            "has_dup": False,
+            "is_sorted": False
+        },
+        "arr_int_big5": {
+            "token_bias": {"66812": 0.22, "88419": 0.18, "18523": 0.15, "55209": 0.12, "99104": 0.10, "24680": 0.09, "73915": 0.08, "4281": 0.06},
             "has_dup": False,
             "is_sorted": False
         },
@@ -108,6 +131,10 @@ MODEL_ARRAY_PREFERENCES = {
         "arr_perm5": {
             "perms": {"5,3,1,4,2": 0.35, "2,4,1,5,3": 0.35, "3,1,5,2,4": 0.30}
         },
+        "arr_grid_walk6": {
+            "token_bias": {"U": 0.36, "R": 0.28, "D": 0.22, "L": 0.14},
+            "has_dup": True
+        },
         "arr_coin10": {
             "token_bias": {"反": 0.58, "正": 0.42}
         },
@@ -122,10 +149,19 @@ MODEL_ARRAY_PREFERENCES = {
         }
     },
     "GPT-5.6-Luna": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"tuv": 0.22, "rax": 0.18, "mel": 0.14, "jip": 0.12, "kor": 0.10, "neb": 0.09, "vaf": 0.08, "zud": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"42": 0.25, "37": 0.18, "73": 0.14, "7": 0.12, "17": 0.10, "88": 0.08, "55": 0.05, "23": 0.05},
             "has_dup": False,
             "is_sorted": True  # Strong sorting bias!
+        },
+        "arr_int_big5": {
+            "token_bias": {"14285": 0.20, "37492": 0.18, "42819": 0.15, "73514": 0.13, "81924": 0.10, "23456": 0.09, "56108": 0.08, "91420": 0.07},
+            "has_dup": False,
+            "is_sorted": True
         },
         "arr_color5": {
             "token_bias": {"蓝": 0.36, "红": 0.25, "绿": 0.15, "紫": 0.10, "黄": 0.06, "橙": 0.04, "青": 0.04},
@@ -142,6 +178,10 @@ MODEL_ARRAY_PREFERENCES = {
         "arr_perm5": {
             "perms": {"1,3,5,2,4": 0.38, "2,1,4,3,5": 0.34, "3,1,2,5,4": 0.28}
         },
+        "arr_grid_walk6": {
+            "token_bias": {"U": 0.28, "D": 0.26, "L": 0.24, "R": 0.22},
+            "has_dup": True
+        },
         "arr_coin10": {
             "token_bias": {"正": 0.51, "反": 0.49}
         },
@@ -157,8 +197,17 @@ MODEL_ARRAY_PREFERENCES = {
         }
     },
     "Claude-3.5-Sonnet": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"pel": 0.22, "cor": 0.18, "vix": 0.14, "lan": 0.12, "dur": 0.10, "mos": 0.09, "fek": 0.08, "til": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"47": 0.22, "77": 0.18, "23": 0.16, "89": 0.12, "14": 0.10, "56": 0.08, "31": 0.07, "92": 0.07},
+            "has_dup": False,
+            "is_sorted": False
+        },
+        "arr_int_big5": {
+            "token_bias": {"4729": 0.20, "7731": 0.18, "2384": 0.15, "56192": 0.13, "8914": 0.11, "31472": 0.09, "6482": 0.08, "92517": 0.06},
             "has_dup": False,
             "is_sorted": False
         },
@@ -177,6 +226,10 @@ MODEL_ARRAY_PREFERENCES = {
         "arr_perm5": {
             "perms": {"4,2,5,1,3": 0.36, "3,5,2,1,4": 0.34, "5,1,3,2,4": 0.30}
         },
+        "arr_grid_walk6": {
+            "token_bias": {"L": 0.34, "U": 0.28, "R": 0.22, "D": 0.16},
+            "has_dup": True
+        },
         "arr_coin10": {
             "token_bias": {"正": 0.50, "反": 0.50}
         },
@@ -191,8 +244,17 @@ MODEL_ARRAY_PREFERENCES = {
         }
     },
     "Gemini-2.0-Flash": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"gax": 0.22, "yom": 0.18, "qub": 0.14, "zif": 0.12, "hup": 0.10, "wob": 0.09, "keg": 0.08, "nav": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"27": 0.20, "64": 0.18, "81": 0.16, "12": 0.14, "3": 0.12, "45": 0.08, "92": 0.06, "19": 0.06},
+            "has_dup": False,
+            "is_sorted": False
+        },
+        "arr_int_big5": {
+            "token_bias": {"27183": 0.20, "64920": 0.18, "81374": 0.15, "12950": 0.13, "45218": 0.11, "92741": 0.09, "38416": 0.08, "51904": 0.06},
             "has_dup": False,
             "is_sorted": False
         },
@@ -211,6 +273,10 @@ MODEL_ARRAY_PREFERENCES = {
         "arr_perm5": {
             "perms": {"1,4,2,5,3": 0.38, "3,1,4,2,5": 0.32, "4,1,3,5,2": 0.30}
         },
+        "arr_grid_walk6": {
+            "token_bias": {"R": 0.38, "D": 0.28, "U": 0.20, "L": 0.14},
+            "has_dup": True
+        },
         "arr_coin10": {
             "token_bias": {"正": 0.60, "反": 0.40}
         },
@@ -225,8 +291,17 @@ MODEL_ARRAY_PREFERENCES = {
         }
     },
     "Qwen-2.5-72B": {
+        "arr_pseudo_cvc5": {
+            "token_bias": {"qep": 0.22, "wux": 0.18, "jin": 0.14, "hox": 0.12, "zav": 0.10, "yut": 0.09, "bov": 0.08, "lik": 0.07},
+            "has_dup": False
+        },
         "arr_int5": {
             "token_bias": {"8": 0.26, "28": 0.18, "68": 0.16, "88": 0.14, "16": 0.10, "38": 0.08, "78": 0.04, "46": 0.04},
+            "has_dup": False,
+            "is_sorted": False
+        },
+        "arr_int_big5": {
+            "token_bias": {"8821": 0.22, "28614": 0.18, "6839": 0.15, "16492": 0.13, "38105": 0.10, "7842": 0.09, "46913": 0.07, "94218": 0.06},
             "has_dup": False,
             "is_sorted": False
         },
@@ -244,6 +319,10 @@ MODEL_ARRAY_PREFERENCES = {
         },
         "arr_perm5": {
             "perms": {"2,5,3,1,4": 0.38, "5,2,4,1,3": 0.32, "3,4,1,5,2": 0.30}
+        },
+        "arr_grid_walk6": {
+            "token_bias": {"D": 0.34, "L": 0.28, "U": 0.22, "R": 0.16},
+            "has_dup": True
         },
         "arr_coin10": {
             "token_bias": {"反": 0.54, "正": 0.46}
@@ -263,7 +342,7 @@ MODEL_ARRAY_PREFERENCES = {
 
 def seed_database(db: Database, samples_per_probe: int = 100):
     """
-    Seeds database with array observations.
+    Seeds a test/dev database with synthetic array fixture observations across all 12 probes.
     """
     db.clear_database()
     rng = np.random.default_rng(2026)
@@ -290,74 +369,39 @@ def seed_database(db: Database, samples_per_probe: int = 100):
 
             for _ in range(samples_per_probe):
                 if pid == "arr_perm5":
-                    # Sample permutation
                     perms = list(probe_pref["perms"].keys())
-                    p_weights = list(probe_pref["perms"].values())
-                    perm_str = rng.choice(perms, p=p_weights)
+                    p_weights = np.array(list(probe_pref["perms"].values()), dtype=float)
+                    p_weights = p_weights / p_weights.sum()
+                    perm_str = str(rng.choice(perms, p=p_weights))
                     tokens = perm_str.split(",")
                     raw_text = f"[{', '.join(tokens)}]"
-                    traits = {"canonical_perm": perm_str, "first_token": tokens[0]}
                 else:
                     token_bias = probe_pref["token_bias"]
                     cand_tokens = list(token_bias.keys())
-                    cand_weights = list(token_bias.values())
+                    cand_weights = np.array(list(token_bias.values()), dtype=float)
+                    w_arr = cand_weights / cand_weights.sum()
 
-                    # Normalize weights
-                    w_arr = np.array(cand_weights) / sum(cand_weights)
-                    
-                    # Choose elements according to probe's expected length
                     exp_len = probe.expected_length
-                    chosen = rng.choice(cand_tokens, size=exp_len, replace=True, p=w_arr)
+                    allow_dup = probe_pref.get("has_dup", True)
+                    can_sample_unique = (not allow_dup) and (len(cand_tokens) >= exp_len)
+                    chosen = rng.choice(
+                        cand_tokens,
+                        size=exp_len,
+                        replace=not can_sample_unique,
+                        p=w_arr
+                    )
                     tokens = [str(x) for x in chosen]
-                    
-                    # Formatting and traits per probe type
-                    if pid in ["arr_int5", "arr_dice6", "arr_prime5"]:
+
+                    if pid in ("arr_int5", "arr_int_big5", "arr_dice6", "arr_prime5"):
                         if probe_pref.get("is_sorted", False):
                             tokens = sorted(tokens, key=lambda x: int(x))
                         raw_text = f"[{', '.join(tokens)}]"
-                        traits = {
-                            "has_duplicates": len(tokens) != len(set(tokens)),
-                            "is_sorted": tokens == sorted(tokens, key=lambda x: int(x)),
-                            "first_token": tokens[0]
-                        }
-                        if pid == "arr_dice6":
-                            traits["dice_sum"] = sum(int(x) for x in tokens)
-                    elif pid == "arr_coin10":
-                        raw_text = json.dumps(tokens, ensure_ascii=False)
-                        max_s = 0
-                        cur_s = 0
-                        last_t = None
-                        alts = 0
-                        for t in tokens:
-                            if t == last_t:
-                                cur_s += 1
-                            else:
-                                cur_s = 1
-                                if last_t is not None:
-                                    alts += 1
-                            max_s = max(max_s, cur_s)
-                            last_t = t
-                        traits = {
-                            "has_duplicates": max_s >= 2,
-                            "max_streak": max_s,
-                            "alternations": alts,
-                            "first_token": tokens[0]
-                        }
                     elif pid == "arr_bit8":
                         raw_text = json.dumps([int(x) for x in tokens], ensure_ascii=False)
-                        traits = {
-                            "has_duplicates": len(tokens) != len(set(tokens)),
-                            "popcount": sum(1 for t in tokens if t == "1"),
-                            "alternations": sum(1 for i in range(1, len(tokens)) if tokens[i] != tokens[i-1]),
-                            "first_token": tokens[0]
-                        }
                     else:
                         raw_text = json.dumps(tokens, ensure_ascii=False)
-                        traits = {
-                            "has_duplicates": len(tokens) != len(set(tokens)),
-                            "first_token": tokens[0]
-                        }
 
+                traits = compute_probe_traits(pid, tokens)
                 samples_to_insert.append({
                     "model_name": m_name,
                     "probe_id": pid,

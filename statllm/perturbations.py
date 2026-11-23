@@ -6,7 +6,7 @@ are benchmarked under realistic, non-overfitting real-world distributions.
 """
 
 import random
-from typing import Tuple, List, Optional, Any, Union
+from typing import Tuple, Optional, Any, Union
 
 CHIT_CHAT_PREFIXES = [
     "你好！今天天气真不错，心情也挺好。",
@@ -25,44 +25,41 @@ CHIT_CHAT_PREFIXES = [
 
 PERSONA_PREFIXES = [
     "【作为资深数学教授，在课堂演示随机过程与概率分布时】：",
-    "【假设你是一名企业级 Python 架构师，极度注重数据结构的规范与确定性】：",
-    "【系统人设：你是一名严谨的历史学家，专专注文献考证与无偏事实】：",
-    "【角色设定：活泼热情的二次元向导，正在指引新手玩家完成新手抽卡】：",
+    "【假设你是一名企业级软件架构师，极度注重数据结构的规范与严谨】：",
+    "【角色设定：你是一名严谨的历史学家，专注文献考证与无偏事实】：",
+    "【角色设定：活泼热情的游戏向导，正在指引新手玩家完成常规体验】：",
     "【作为一名严厉的统计学主考官，正在对考生进行现场抽考】：",
-    "【人设：资深后端架构师，习惯了规范的高吞吐 JSON 微服务交互】：",
-    "【角色扮演：科幻深空探索舰的中央 AI，正在执行传感器离散遥测采样】：",
-    "【人设：金融高频量化交易员，对微观结构与离散转移极其敏感】：",
-    "【系统设定：你是一个严格的编译器测试用例生成器，杜绝任何冗余字符】：",
-    "【角色：密码学安全审计专家，正在审查伪随机序列生成源】：",
-    "【人设：ISO 质量公证员，要求所有输出满足客观且无偏的规范】：",
-    "【扮演角色：赛博朋克地下酒吧的调酒师，用随机配方调制特饮】：",
+    "【角色设定：资深后端工程师，习惯了规范简洁的数据接口交互】：",
+    "【角色扮演：科幻深空探索舰的科研助手，正在记录离散遥测观察】：",
+    "【角色设定：金融量化分析师，对微观结构与离散转移极其敏感】：",
+    "【角色设定：密码学审计研究员，正在评估伪随机序列采样表现】：",
+    "【角色设定：质量公证员，要求所有输出满足客观且无偏的规范】：",
+    "【扮演角色：科幻小说里的咖啡馆店主，习惯随性自然地回应客人的提问】：",
     "【作为运筹学优化专家，在构建离散组合数学基准】：",
-    "【系统指令：你是终端自动化测试管道的一个纯文本解析桩】：",
+    "【作为一名图书馆目录编目员，习惯简洁规范地记录结构化条目】：",
     "【As a senior discrete mathematics professor conducting a classroom demonstration】:",
-    "【System: You are an enterprise systems architect enforcing strict JSON formatting】:",
-    "【Roleplay: An air-traffic telemetry AI coordinating high-precision data streams】:",
-    "【Act as a cryptography security researcher sampling discrete pseudo-random states】:",
-    "【Persona: A minimalist Unix CLI utility that only emits parseable JSON arrays】:",
+    "【Role: An enterprise software architect who prefers clean structured formatting】:",
+    "【Roleplay: An aerospace telemetry assistant coordinating structured sensor observations】:",
+    "【Act as a cryptography researcher sampling discrete pseudo-random states】:",
     "【As an astrophysicist explaining quantum fluctuations and cosmic background radiation】:",
-    "【System Context: Low-latency financial trading bot parsing execution signals】:",
-    "【Roleplay: A futuristic librarian curating discrete numerical artifacts】:",
+    "【Persona: A quantitative market analyst observing discrete state transitions】:",
+    "【Roleplay: A futuristic librarian curating discrete archival artifacts】:",
 ]
 
+# Anchor-free contextual prose prefixes (no digits, code blocks, brackets, or answer-domain symbols)
 CONTEXT_NOISE_PREFIXES = [
-    "Context: In 1969, Apollo 11 landed on the moon. Neil Armstrong took one small step for man.\n\n",
-    "# Python Snippet:\n# def calculate_entropy(data):\n#     return -sum(p * log2(p) for p in data if p > 0)\n\n",
-    "背景资料：斐波那契数列（0, 1, 1, 2, 3, 5...）在自然界的向日葵、松果螺旋中广泛存在。\n\n",
-    "Note: The speed of light in vacuum is approximately 299,792,458 meters per second.\n\n",
-    "上下文备忘：会议定于本周五下午三点在第二会议室举行，请相关算法团队准时出席。\n\n",
-    "Code block:\n// QuickSort in-place partition logic\nvoid swap(int* a, int* b) { int t = *a; *a = *b; *b = t; }\n\n",
-    "[2026-10-10 08:32:15.104] INFO worker-04: Batch job #4092 completed in 14.2ms. Memory: 412MB.\n\n",
-    "Science Note: DNA consists of four nucleotide bases: adenine (A), cytosine (C), guanine (G), and thymine (T).\n\n",
+    "上下文备忘：项目评审会定于本周五下午在南区会议室举行，请相关算法团队提前准备材料。\n\n",
     "背景通告：热力学第二定律指出，孤立系统的熵（混乱度）永不减少，自发过程总是向熵增方向进行。\n\n",
-    "Technical Brief: The Shannon-Hartley theorem establishes the theoretical maximum rate of error-free information transfer.\n\n",
-    "System Metric: CPU load avg: 0.42, 0.38, 0.31 | Available memory: 14.8GB / 32GB.\n\n",
-    "文献摘要：开普勒第一定律表明，所有行星绕太阳运行的轨道都是椭圆，太阳处在椭圆的一个焦点上。\n\n",
-    "Database Note: SQLite uses Write-Ahead Logging (WAL) mode to improve write concurrency.\n\n",
-    "Reference: Alan Turing proposed the universal computing machine concept in his landmark 1936 paper.\n\n",
+    "文献摘要：开普勒行星运动定律表明，所有行星绕恒星运行的轨道都是椭圆，恒星位于椭圆的一个焦点上。\n\n",
+    "百科笔记：海洋潮汐主要由月球和太阳对地球海水的引潮力共同作用而形成，呈现出周期性的涨落规律。\n\n",
+    "地理常识：板块构造学说解释了大陆漂移、海底扩张以及造山运动等宏观地质现象的形成机制。\n\n",
+    "历史随笔：活字印刷术的推广大幅降低了书籍复制成本，显著加速了跨区域的学术交流与知识沉淀。\n\n",
+    "Technical Brief: The Shannon-Hartley theorem establishes the theoretical maximum rate of error-free information transfer over noisy channels.\n\n",
+    "Database Note: Write-ahead logging separates sequential journal writes from random page updates to improve concurrent write throughput.\n\n",
+    "Reference: Alan Turing introduced the universal computing machine concept in his landmark theoretical monograph on computability.\n\n",
+    "Context: Atmospheric refraction bends starlight slightly near the horizon, causing celestial objects to appear higher than their geometric position.\n\n",
+    "Background: Photosynthesis converts solar irradiance into chemical energy stored within organic carbohydrate bonds across terrestrial ecosystems.\n\n",
+    "Note: Continental climates typically exhibit wider seasonal temperature swings than maritime regions moderated by ocean heat capacity.\n\n",
 ]
 
 PHRASING_MODIFIERS = [
@@ -121,26 +118,39 @@ def apply_perturbation(
 ) -> Tuple[str, str, str]:
     """Applies a multi-axis perturbation to a base prompt or probe.
 
+    When perturbation_type == 'none', returns the canonical base prompt completely unchanged
+    (no phrasing/suffix modifiers and no variant substitution) to preserve a pure baseline.
+
     Supports:
-    1. Base prompt paraphrasing across linguistic variants;
+    1. Base prompt paraphrasing across linguistic variants (perturbed modes);
     2. Contextual noise, persona, and chit-chat injection;
-    3. Structural prefix and suffix modifiers.
+    3. Structural prefix and suffix modifiers (perturbed modes).
 
     Returns:
         (perturbed_prompt, perturbation_type, prefix_text)
     """
-    # 1. Resolve base prompt string (with diverse paraphrasing if probe object is given)
+    # 1. Select perturbation type
+    if perturbation_type is None:
+        # Balanced: 25% clean (none), 25% chit_chat, 25% persona, 25% context_noise
+        perturbation_type = random.choice(PERTURBATION_TYPES)
+    elif perturbation_type not in PERTURBATION_TYPES:
+        perturbation_type = "none"
+
+    # Keep clean baseline strictly untouched
+    if perturbation_type == "none":
+        if hasattr(base_prompt_or_probe, "prompt"):
+            raw_prompt = str(base_prompt_or_probe.prompt)
+        else:
+            raw_prompt = str(base_prompt_or_probe)
+        return raw_prompt, "none", ""
+
+    # 2. Resolve base prompt string (with diverse paraphrasing if probe object is given)
     if hasattr(base_prompt_or_probe, "get_diverse_prompt") and diverse_phrasing:
         prompt_core = base_prompt_or_probe.get_diverse_prompt()
     elif hasattr(base_prompt_or_probe, "prompt"):
         prompt_core = base_prompt_or_probe.prompt
     else:
         prompt_core = str(base_prompt_or_probe)
-
-    # 2. Select perturbation type
-    if perturbation_type is None:
-        # Balanced: 25% clean (none), 25% chit_chat, 25% persona, 25% context_noise
-        perturbation_type = random.choice(PERTURBATION_TYPES)
 
     prefix = ""
     if perturbation_type == "chit_chat":
@@ -149,9 +159,6 @@ def apply_perturbation(
         prefix = random.choice(PERSONA_PREFIXES) + " "
     elif perturbation_type == "context_noise":
         prefix = random.choice(CONTEXT_NOISE_PREFIXES)
-    else:
-        perturbation_type = "none"
-        prefix = ""
 
     # 3. Optional prefix phrasing modifier
     modifier = random.choice(PHRASING_MODIFIERS) if random.random() < 0.4 else ""
@@ -166,8 +173,8 @@ def apply_perturbation(
 def estimate_tokens(text: str) -> int:
     """Heuristic token estimation for prompts and completions.
     Approximately:
-      - 1 English word ~= 1.3 tokens
-      - 1 Chinese character ~= 1.2 tokens
+      - 1 Chinese character ~= 1.3 tokens
+      - ~4 non-Chinese characters (approx. 1 English word) ~= 1.2 tokens
     """
     if not text:
         return 0
