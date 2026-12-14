@@ -2,9 +2,14 @@
 Build precomputed LOO-CV probe calibration weights and empirical downside tail
 stability matrix for StatLLM.
 
-Learns per-probe scalar log-linear pooling weights w_p in [0.15, 1.50] via
-Leave-One-Out Cross-Validation (LOO-CV) Negative Log-Likelihood minimization,
-eliminating Condorcet cycles and inverted Tier-D weighting.
+Learns per-probe scalar log-linear pooling weights w_p in
+[CALIBRATION_WEIGHT_MIN, CALIBRATION_WEIGHT_MAX] = [0.15, 1.50] by minimizing
+the 4-term composite Leave-One-Out Cross-Validation (LOO-CV) objective:
+    J(w) = 0.55 * NLL_core5(w)
+         + 0.30 * NLL_all12(w)
+         + 0.15 * mean_p NLL_single_p(w_p)
+         + 0.01 * mean_p (w_p - 1.0)^2
+(weights imported directly from statllm.pooling as the single source of truth).
 """
 
 import argparse
@@ -18,11 +23,16 @@ import numpy as np
 from statllm.database import Database
 from statllm.engine import LikelihoodEvaluator, EXACT_PROBE_VOCAB_SIZES
 from statllm.matrix import get_probe_matrix, _extract_features_for_loo
+from statllm.pooling import (
+    CALIBRATION_OBJECTIVE_WEIGHTS,
+    CALIBRATION_WEIGHT_MAX,
+    CALIBRATION_WEIGHT_MIN,
+)
 from statllm.probes import ALL_PROBES, PROBES, get_probe
 
 
-WEIGHT_MIN = 0.15
-WEIGHT_MAX = 1.50
+WEIGHT_MIN = CALIBRATION_WEIGHT_MIN
+WEIGHT_MAX = CALIBRATION_WEIGHT_MAX
 
 
 def _collect_loo_probe_lls(
@@ -212,9 +222,9 @@ def learn_calibration_weights(
         w = np.clip(w_vec, WEIGHT_MIN, WEIGHT_MAX)
         loss = 0.0
         if len(y_core) > 0:
-            loss += 0.55 * _multi_probe_nll(w, ep_core, y_core)
+            loss += CALIBRATION_OBJECTIVE_WEIGHTS["core"] * _multi_probe_nll(w, ep_core, y_core)
         if len(y_all) > 0:
-            loss += 0.30 * _multi_probe_nll(w, ep_all, y_all)
+            loss += CALIBRATION_OBJECTIVE_WEIGHTS["all"] * _multi_probe_nll(w, ep_all, y_all)
 
         # Single-probe calibration anchor (0.15 total weight across probes)
         sp_losses = []
@@ -226,10 +236,10 @@ def learn_calibration_weights(
             log_z = np.log(np.sum(np.exp(scaled), axis=1))
             sp_losses.append(float(np.mean(-(scaled[np.arange(len(y_sp)), y_sp] - log_z))))
         if sp_losses:
-            loss += 0.15 * float(np.mean(sp_losses))
+            loss += CALIBRATION_OBJECTIVE_WEIGHTS["single"] * float(np.mean(sp_losses))
 
         # Mild L2 prior toward 1.0 for stability
-        loss += 0.01 * float(np.mean((w - 1.0) ** 2))
+        loss += CALIBRATION_OBJECTIVE_WEIGHTS["l2_prior"] * float(np.mean((w - 1.0) ** 2))
         return loss
 
     w_init = np.ones(P, dtype=np.float64)
