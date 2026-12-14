@@ -19,7 +19,7 @@ StatLLM 是**黑盒大语言模型统计指纹与归因框架**：仅依赖公�
    - `lang=en` 下严禁出现任何中文字符泄露，UI 改动后必须通过 `./.venv/bin/python scripts/audit_i18n.py`（退出码 `0`）。
 4. **Zero Secret & Host-Path Leakage Invariant**：
    - 严禁硬编码 API Key（统一通过环境变量 `OPENROUTER_KEY` 或 gitignored `.env` 读取）。
-   - Git 追踪文件严禁包含宿主机绝对路径（`/home/`、`/Users/`、`C:\Users\`、`C:\ALLFileDir`）。
+   - Git 追踪文件严禁包含任何宿主机用户绝对路径（Linux/macOS 用户主目录路径或 Windows 本地盘符路径）。
 5. **SQLite WAL Checkpoint Invariant (仅实测采样写入后)**：
    - 仅当经授权通过 `scripts/collect.py` 向目标库写入真实 API 样本后，必须执行 `db.checkpoint_wal()`（`PRAGMA wal_checkpoint(TRUNCATE)`）并重新拟合 `ClusterProjector(db).fit()`。
 6. **Explicit Authorization for Push, Tags & Releases**：
