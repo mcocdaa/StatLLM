@@ -1,6 +1,6 @@
 # 📊 StatLLM: 大语言模型黑盒统计指纹与归因系统
 
-> **基于离散多项分布偏置、狄利克雷平滑似然、中心极限定理置信收敛与 2D PCA 聚类投影的黑盒大模型溯源系统**  
+> **基于离散多项分布偏置、狄利克雷平滑复合伪似然、LOO-CV 标量对数线性池化、分层块状 Bootstrap 置信区间与中性子空间 2D PCA 的黑盒大模型溯源系统**  
 > *覆盖 13 款顶尖 AI 厂商活跃旗舰基座，收录 6,578 条全真实 API 物理采样指纹，贯通 12 大离散数理探针，支持分层温度与复合 Prompt 扰动抗噪测试。*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -24,8 +24,8 @@
 - **覆盖 13 款全球顶尖活跃旗舰**：包含 DeepSeek、智谱 GLM、Google Gemma 4 / Gemini Pro、OpenAI、Anthropic、xAI、阿里、MiniMax、Meta Llama 等（另在 `archived_models` 中保留 2 款历史模型存档）；
 - **12 大高判别离散数理探针**：包含 5 项 Tier A/B 主探针（`arr_pseudo_cvc5`、`arr_int5`、`arr_letter5`、`arr_int_big5`、`arr_prime5`）与 7 项扩展诊断探针，覆盖伪词、整数、字母、大数、质数、骰子、色彩、全排列、二维网格游走、硬币序列、比特流与石头剪刀布；
 - **工业级抗噪抗扰动**：底库收录 4,518 条包含角色设定（Persona）、多轮闲聊（Chit-chat）、长业务文本噪音（Context Noise）的复合扰动真实样本及 2,060 条基线样本，涵盖分层采样温度（$T \in [0.40, 1.10]$）；
-- **严谨概率推断体系**：提供狄利克雷平滑后验概率、均匀零假设基准吻合度（Fitness）以及 68% / 95% 置信区间；
-- **样本量收窄智能诊断**：根据误差传播定律 ($SE \propto 1/\sqrt{n}$) 实时评估当前样本量，并在用户提交题目较少时给出量化收窄建议。
+- **严谨概率推断体系**：提供单元级精确保概率因子分解（$\beta = 0.25$）、序列级复合伪对数似然、LOO-CV 标量对数线性池化（$w_p \in [0.15, 1.50]$）、双基线（$H_0 + H_{\text{pop}}$）开域 OOD 诊断及 68% / 95% 块状 Bootstrap 置信区间；
+- **有限底库感知样本量诊断**：联合计算集群稳健轮次方差与不可消除的有限底库经验方差下界（$\sigma_{\text{ref}}^2 = 0.5 / \max(3, N_{\text{ref}})$），结合 Sigmoid 雅可比因子给出诚实的置信区间收窄预测。
 
 ---
 
@@ -50,6 +50,32 @@
 | **谷歌 (Google 4代)**| **Gemma 4 31B** | `openrouter` | **506** | 4 代最新架构；整数极度扎堆 23、87、12、56、91 |
 
 > *注：另有 2 款历史对照模型（`Kimi-K3`、`Meta-Muse-Spark-1.3`）保存在数据库的 `archived_models` / `archived_samples` 归档表中，不计入 13 款活跃主基座对比。*
+
+---
+
+## 📐 数理建模与统计公式
+
+以下公式与常数与代码单一事实源 [`statllm/likelihood.py`](statllm/likelihood.py)、[`statllm/pooling.py`](statllm/pooling.py) 及 [`statllm/uncertainty.py`](statllm/uncertainty.py) 保持 1:1 一致；完整定义、前提假设与命题定理证明见 Web 端 **统计原理** 页（[`web/static/methodology_i18n.js`](web/static/methodology_i18n.js)）。
+
+### 1. 单元级狄利克雷平滑与 Jelinek-Mercer 位置插值
+对候选模型 $M_k$ 在有效词表基数 $K = |\mathcal{X}_q|$ 的探针 $q$ 上，引入对称狄利克雷平滑 $\beta = 0.25$ 与位置插值权重 $\lambda = 0.50$：
+$$P_{\text{global}}(x \mid q, M_k) = \frac{C_{k, q}(x) + \beta}{W_{k, q} + \beta K}, \qquad P(x \mid \text{pos}=i, q, M_k) = (1 - \lambda) P_{\text{global}}(x) + \lambda P_{\text{pos}}(x \mid i)$$
+单元素分布在有效域上严格守恒 $\sum_{x \in \mathcal{X}_q} P(x) = 1$（含 `arr_int_big5` 三层链式法则精确纤维平滑 $\beta_{\text{ex}} = 0.02$、`arr_pseudo_cvc5` 严格 2,205 态 CVC 混合及 `arr_perm5` 120 态 $S_5$ 全排列单形）；零样本模型平滑回退至均匀分布 $1/K$。
+
+### 2. 序列级复合伪对数似然与 LOO-CV 标量对数线性池化
+由于结构特征 $\tau(X)$（`has_duplicates`、`is_sorted`、`has_consecutive`）是序列 $X = (x_1, \dots, x_L)$ 的确定性函数，将槽位词元对数似然与加权非退化结构特征对数似然累加构成**复合/伪对数似然**（`arr_perm5` 除外，其在 $S_5$ 单形上直接精确计分）：
+$$\mathcal{LL}_r(M_k) = \sum_{i=1}^{L_r} \ln P(x_{r,i} \mid \text{pos}=i, q_r, M_k) + \sum_{\tau \in \text{Traits}^*(X_r)} w_{\tau} \ln P(\tau \mid q_r, M_k)$$
+跨 $n$ 轮提交采用模型无关的 LOO-CV 校准权重 $w_p \in [0.15, 1.50]$ 进行标量对数线性池化（在有限候选集上导出无孔多塞环的全预序，并由确定性词典序破平）：
+$$\widetilde{\mathcal{LL}}(M_k) = \sum_{r=1}^{n} w_{p(r)} \mathcal{LL}_r(M_k), \qquad P_{\text{robust}}(M_k \mid D) = \frac{\exp(\widetilde{\mathcal{LL}}(M_k) - \widetilde{\mathcal{LL}}_{\max})}{\sum_{l} \exp(\widetilde{\mathcal{LL}}(M_l) - \widetilde{\mathcal{LL}}_{\max})}$$
+
+### 3. 相对精确组合零假设 $H_0$ 的独立吻合度与开域 $H_{\text{pop}}$ 特异度
+为防止闭域归一化在面对随机噪声或未收录未知模型时产生虚假高置信，系统按总决策权重 $W = \sum_{j=1}^{D} w_j$ 归一计算独立吻合度（结构特征采用精确有放回组合 $H_0$，如 `arr_prime5` 非降序率 $\binom{29}{5}/25^5 \approx 0.01216$、`arr_int5` 连续整数率 Stirling/Kaplansky 精确值 $0.1810590690$），并联合评估相对通用大模型混合背景 $H_{\text{pop}}$ 的开域特异度：
+$$\bar{\delta}_k = \frac{1}{W} \sum_{j=1}^{D} w_j \Big(\ln P(d_j \mid q_j, M_k) - \ln P(d_j \mid q_j, H_0)\Big), \qquad \text{Fitness}(M_k) = \sigma(2.5 \cdot \bar{\delta}_k) = \frac{1}{1 + \exp(-2.5 \cdot \bar{\delta}_k)}$$
+
+### 4. 分层轮次级块状 Bootstrap 置信区间与有限底库方差下界
+为尊重单次数组输出内部词元与特征的强相关性，系统对吻合度与闭域后验统一采用确定性种子的 **$B = 800$ 分层提交轮次级块状 Bootstrap** 提取非参数 68%（$[16\%, 84\%]$）与 95%（$[2.5\%, 97.5\%]$）分位数区间（仅在单条提交 $N = 1$ 时显式回退至决策级重采样），并叠加显式声明的有限底库经验方差下界启发式：
+$$\text{SE}_k = \sqrt{\widehat{\text{Var}}_{\text{cluster}}(\bar{\delta}_k) + \sigma_{\text{ref}, k}^2}, \qquad \sigma_{\text{ref}, p, k}^2 = \frac{0.5}{\max(3,\, N_{\text{ref}, p, k})}$$
+受不可消除的底库方差下界 $\sigma_{\text{ref}, k}^2$ 与 Sigmoid 局部雅可比因子 $J = 2.5 f(1-f)$ 共同制约，样本量诊断卡片给出诚实的有限样本收窄预测而非朴素 $1/\sqrt{n}$ 估算。
 
 ---
 
@@ -131,8 +157,8 @@ statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]"
 ## 🌐 Web 端核心功能
 
 - **🧪 盲测与鉴定实验室**：支持一键复制 Prompt、批量添加题目卡片、同题多次追加。
-- **📊 森林图不确定性分析**：展示 68% 核心置信区间与 95% 全幅置信区间，带详细数值 Hover 提示。
-- **🗺️ 2D PCA 聚类散点图**：直观展示 13 款模型在高维多探针空间的相对距离，并以“★ 您当前测试点”精确定位。
+- **📊 森林图不确定性分析**：展示非参数块状 Bootstrap 68%（`[16%, 84%]`）核心区间与 95%（`[2.5%, 97.5%]`）全幅区间，带详细数值 Hover 提示。
+- **🗺️ 2D PCA 聚类散点图**：直观展示 13 款模型在高维多探针 Hellinger 空间的 Bootstrap 质心云团（无偏样本协方差屏幕空间 95% 椭圆），并以中性子空间“★ 您当前测试点”无循环偏置定位。
 - **💡 智能数据量诊断卡片**：实时量化样本量不足对置信区间的扩张影响，并建议精准收窄幅度。
 - **🌐 纯净双语无缝切换**：中文与英文模式经过 Playwright 自动化测试严格审查，实现 0 字符污染。
 

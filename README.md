@@ -1,6 +1,6 @@
 # 📊 StatLLM: Black-Box Statistical Large Language Model Fingerprinting & Attribution
 
-> **Scientific Black-Box LLM Attribution via Discrete Multinomial Bias, Dirichlet-Smoothed Likelihood, Central Limit Theorem Confidence Convergence, and 2D PCA Cluster Projection.**  
+> **Scientific Black-Box LLM Attribution via Discrete Multinomial Bias, Dirichlet-Smoothed Composite Likelihood, LOO-CV Scalar Log-Linear Pooling, Stratified Block Bootstrap CIs, and Neutral-Subspace 2D PCA.**  
 > *Benchmark across 13 Active Frontier Flagship Models with 6,578 Empirical Authentic Samples under Multi-Axis Contextual Prompt Perturbations across 12 Discrete Probes.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -23,8 +23,8 @@ In today's generative AI ecosystem, model-as-a-service (MaaS) gateways, aggregat
 - **13 Active Frontier Flagships Covered**: Empirical reference profiles for DeepSeek, Zhipu GLM, Google Gemma/Gemini, OpenAI, Anthropic, xAI, Alibaba Cloud, MiniMax, and Meta Llama (with 2 legacy models preserved in `archived_models`).
 - **12 High-Precision Discrete Mathematical Probes**: 5 Tier A/B primary probes (`arr_pseudo_cvc5`, `arr_int5`, `arr_letter5`, `arr_int_big5`, `arr_prime5`) plus 7 extended probes covering dice rolls, color selections, permutations, 2D grid walks, coin flips, 8-bit bitstreams, and rock-paper-scissors game dynamics.
 - **Contextual Noise Immunity**: 4,518 perturbed samples (`persona`, `chit_chat`, and `context_noise`) alongside 2,060 baseline samples across stratified temperatures ($T \in [0.40, 1.10]$).
-- **Strict Mathematical Rigor**: Computes Dirichlet-smoothed posterior probabilities, Null Hypothesis baseline likelihoods, and 95%/68% confidence intervals.
-- **Sample-Size Uncertainty Advisory**: Guides users when low sample size ($N \le 5$) widens confidence intervals, showing precise mathematical predictions for how collecting $N \ge 15$ narrows error bounds by $40\%+$.
+- **Strict Mathematical Rigor**: Element-level probability-conserving factorizations ($\beta = 0.25$), sequence-level composite pseudo-log-likelihood, LOO-CV calibrated scalar log-linear pooling ($w_p \in [0.15, 1.50]$), dual-baseline ($H_0 + H_{\text{pop}}$) OOD detection, and 68% / 95% block Bootstrap confidence intervals.
+- **Finite-Reference-Aware Sample Advisory**: Quantifies both cluster-robust observation variance and the non-vanishing finite reference-DB variance floor ($\sigma_{\text{ref}}^2 = 0.5 / \max(3, N_{\text{ref}})$), projecting realistic Sigmoid-Jacobian contraction bounds as query rounds grow.
 
 ---
 
@@ -54,23 +54,27 @@ Every reference sample in `statllm.db` is harvested through authentic API endpoi
 
 ## 📐 Mathematical Formulation
 
-### 1. Dirichlet-Smoothed Probability
-For candidate model $M_k$ on probe $q$, the probability of discrete token $s$ is estimated with Jeffreys prior ($\alpha = 0.5$):
-$$P(s \mid q, M_k) = \frac{C_{k, q}(s) + \alpha}{N_{k, q} + \alpha \cdot |\mathcal{S}_q|}$$
+All constants and formulas below mirror the single-source implementation in [`statllm/likelihood.py`](statllm/likelihood.py), [`statllm/pooling.py`](statllm/pooling.py), and [`statllm/uncertainty.py`](statllm/uncertainty.py). For full definitions, assumptions, propositions/theorems, and proofs, see the in-app **Methodology** tab ([`web/static/methodology_i18n.js`](web/static/methodology_i18n.js)).
 
-### 2. Bayesian Log-Likelihood & Relative Posterior
-Given a submission set $D = \{(q_1, \mathbf{s}_1), \dots, (q_n, \mathbf{s}_n)\}$:
-$$\log \mathcal{L}(M_k \mid D) = \sum_{i=1}^{n} \sum_{t \in \mathbf{s}_i} \log P(t \mid q_i, M_k) + \lambda \sum_{\tau \in \text{traits}} \log P(\tau \mid q_i, M_k)$$
-$$P(M_k \mid D) = \frac{\exp\big(\log \mathcal{L}(M_k \mid D) - \max_j \log \mathcal{L}(M_j \mid D)\big)}{\sum_{l} \exp\big(\log \mathcal{L}(M_l \mid D) - \max_j \log \mathcal{L}(M_j \mid D)\big)}$$
+### 1. Element-Level Dirichlet-Multinomial Smoothing & Positional Interpolation
+For candidate model $M_k$ on probe $q$ with exact valid vocabulary size $K = |\mathcal{X}_q|$, symmetric Dirichlet prior $\beta = 0.25$, and Jelinek-Mercer positional weight $\lambda = 0.50$:
+$$P_{\text{global}}(x \mid q, M_k) = \frac{C_{k, q}(x) + \beta}{W_{k, q} + \beta K}, \qquad P(x \mid \text{pos}=i, q, M_k) = (1 - \lambda) P_{\text{global}}(x) + \lambda P_{\text{pos}}(x \mid i)$$
+Element-level distributions strictly satisfy $\sum_{x \in \mathcal{X}_q} P(x) = 1$ (including the 3-level chain-rule factorization for `arr_int_big5` with exact-fiber smoothing $\beta_{\text{ex}} = 0.02$, the strict 2,205-state CVC mixture for `arr_pseudo_cvc5`, and the 120-state $S_5$ simplex for `arr_perm5`). Zero-sample models fall back to uniform $1/K$.
 
-### 3. Independent Fitness vs. Null Baseline
-To prevent deceptive overconfidence when none of the candidates match, StatLLM calculates an absolute fitness score against a uniform Null Baseline $\mathcal{H}_0$:
-$$\text{Fitness}(M_k) = \frac{1}{1 + \exp\left(-2.5 \cdot \frac{\log \mathcal{L}(M_k) - \log \mathcal{L}(\mathcal{H}_0)}{|\log \mathcal{L}(\mathcal{H}_0)|}\right)}$$
+### 2. Sequence-Level Composite Pseudo-Log-Likelihood & LOO-CV Scalar Pooling
+Because structural traits $\tau(X)$ (`has_duplicates`, `is_sorted`, `has_consecutive`) are deterministic functions of the generated sequence $X = (x_1, \dots, x_L)$, summing marginal positional token log-probabilities with weighted non-degenerate trait log-probabilities defines a **composite / pseudo-log-likelihood** (except `arr_perm5`, which is exact on $S_5$):
+$$\mathcal{LL}_r(M_k) = \sum_{i=1}^{L_r} \ln P(x_{r,i} \mid \text{pos}=i, q_r, M_k) + \sum_{\tau \in \text{Traits}^*(X_r)} w_{\tau} \ln P(\tau \mid q_r, M_k)$$
+Across submissions $r = 1, \dots, n$, StatLLM aggregates evidence via LOO-CV calibrated scalar log-linear pooling with model-independent probe weights $w_p \in [0.15, 1.50]$ (inducing a cycle-free total preorder on finite $\mathcal{M}$ with deterministic tie-breaking):
+$$\widetilde{\mathcal{LL}}(M_k) = \sum_{r=1}^{n} w_{p(r)} \mathcal{LL}_r(M_k), \qquad P_{\text{robust}}(M_k \mid D) = \frac{\exp(\widetilde{\mathcal{LL}}(M_k) - \widetilde{\mathcal{LL}}_{\max})}{\sum_{l} \exp(\widetilde{\mathcal{LL}}(M_l) - \widetilde{\mathcal{LL}}_{\max})}$$
 
-### 4. Uncertainty & Central Limit Error Convergence
-Standard error shrinks inversely with sample count:
-$$\text{SE} \propto \frac{\sigma}{\sqrt{n}}$$
-When $N \le 5$, the 95% confidence interval spans roughly $\pm 23\%$. Expanding to $N \ge 15$ compresses the error span by over $40\%$, directly reported in the UI diagnostic card.
+### 3. Independent Fitness vs. Exact Combinatorial $H_0$ & Open-World $H_{\text{pop}}$
+To detect uniform noise and unlisted models outside the closed candidate set, StatLLM computes open-world **Independent Fitness** normalized by total decision weight $W = \sum_{j=1}^{D} w_j$ (against exact with-replacement combinatorial $H_0$, e.g. $\binom{29}{5}/25^5 \approx 0.01216$ for `arr_prime5` `is_sorted` and Stirling/Kaplansky $0.1810590690$ for `arr_int5` `has_consecutive`), alongside specificity vs. the pooled generic-LLM background $H_{\text{pop}}$:
+$$\bar{\delta}_k = \frac{1}{W} \sum_{j=1}^{D} w_j \Big(\ln P(d_j \mid q_j, M_k) - \ln P(d_j \mid q_j, H_0)\Big), \qquad \text{Fitness}(M_k) = \sigma(2.5 \cdot \bar{\delta}_k) = \frac{1}{1 + \exp(-2.5 \cdot \bar{\delta}_k)}$$
+
+### 4. Stratified Block Bootstrap CIs & Finite-Reference Variance Floor
+To respect within-array correlation across tokens and traits, 68% (`[16%, 84%]`) and 95% (`[2.5%, 97.5%]`) confidence intervals for both Fitness and Posteriors are computed by deterministically seeded **$B = 800$ probe-stratified submission-level block Bootstrap** (falling back explicitly to decision-level resampling only when $N = 1$ submission is provided), augmented with a calibrated empirical finite-reference variance floor heuristic:
+$$\text{SE}_k = \sqrt{\widehat{\text{Var}}_{\text{cluster}}(\bar{\delta}_k) + \sigma_{\text{ref}, k}^2}, \qquad \sigma_{\text{ref}, p, k}^2 = \frac{0.5}{\max(3,\, N_{\text{ref}, p, k})}$$
+Because $\sigma_{\text{ref}, k}^2$ does not vanish as query rounds $n \to \infty$ and $\sigma(2.5 \bar{\delta})$ contracts by its local Jacobian $J = 2.5 f(1-f)$, the sample-size advisory reports finite-reference-aware contraction bounds rather than naive $1/\sqrt{n}$ scaling.
 
 ---
 
@@ -149,8 +153,8 @@ statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]"
 ## 🌐 Web Interface Features
 
 - **Interactive Test Lab**: One-click probe prompt copy, dynamic response cards, multi-probe batch evaluation.
-- **Dynamic Forest Plots**: Displays 68% (1-sigma) core and 95% (2-sigma) conservative confidence intervals with live hover metrics.
-- **2D PCA Projection Map**: Interactive scatter cloud computed from normalized multi-probe vectors with interactive **"★ You Are Here"** user positioning.
+- **Dynamic Forest Plots**: Displays non-parametric 68% (`[16%, 84%]`) core and 95% (`[2.5%, 97.5%]`) block Bootstrap percentile intervals with live hover metrics.
+- **2D PCA Projection Map**: Interactive bootstrap centroid clouds (`n=35` resamples, unbiased screen-space ellipses) computed from Hellinger-normalized multi-probe vectors with neutral-subspace **"★ You Are Here"** user positioning.
 - **Sample-Size Advisory Card**: Real-time diagnostic recommendations for narrowing confidence intervals based on error propagation.
 - **Strict Bilingual Engine**: 100% pure Chinese & English modes with zero character leakage (verified by Playwright).
 
