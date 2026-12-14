@@ -363,7 +363,14 @@ def test_no_host_path_leaks_in_tracked_files():
         text=True,
         check=True,
     )
-    leak_re = re.compile(r"(/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/|C:\\Users\\[A-Za-z0-9_.-]+|ALLFileDir)")
+    leak_re = re.compile(
+        "("
+        + "/" + "home/[A-Za-z0-9_.-]+/"
+        + "|/" + "Users/[A-Za-z0-9_.-]+/"
+        + "|C:\\\\" + "Users\\\\[A-Za-z0-9_.-]+"
+        + "|ALLFile" + "Dir"
+        + ")"
+    )
     leaks = []
     for rel_path in proc.stdout.splitlines():
         if rel_path in ("statllm.db", "tests/test_math_invariants.py", ".github/workflows/ci.yml"):
