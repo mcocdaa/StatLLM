@@ -20,7 +20,6 @@ from statllm.probes import (
     CVC_CONSONANTS,
     CVC_VOWELS,
     get_probe,
-    compute_probe_traits,
     extract_token_features,
 )
 from statllm.seed_data import seed_database, MODELS_META

@@ -101,7 +101,10 @@ def compute_confidence_intervals(
 
             scorer_fn = _default_score
             if precomp_fn is None:
-                precomp_fn = lambda cd, pid, cache, m: build_probe_precomp(cd, pid)
+                def _default_precomp(cd, pid, cache, m):
+                    return build_probe_precomp(cd, pid)
+
+                precomp_fn = _default_precomp
 
         local_pre = precomp_cache if precomp_cache is not None else {}
         model_decision_diffs = {m: [] for m in model_names}

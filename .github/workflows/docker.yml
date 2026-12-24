@@ -2,8 +2,7 @@ name: Build and Publish Docker Image
 
 on:
   push:
-    branches: [ "main" ]
-    tags: [ 'v*.*.*', 'v*' ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 env:
@@ -11,8 +10,73 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+          pip install -e .
+
+      - name: Verify Package Version Matches Tag
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python -c "
+          import os, tomllib
+          from pathlib import Path
+          import statllm
+
+          pyproject_ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+          pkg_ver = statllm.__version__
+          assert pyproject_ver == pkg_ver, f'Version mismatch: pyproject.toml={pyproject_ver} != statllm={pkg_ver}'
+
+          ref = os.environ.get('GITHUB_REF', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          if ref.startswith('refs/tags/v'):
+              tag_base = ref_name.removeprefix('v').split('-', 1)[0]
+              assert tag_base == pkg_ver, f'Tag {ref_name} does not match package version {pkg_ver}'
+          print(f'Version verified: {pkg_ver} (ref={ref_name})')
+          "
+
+      - name: Verify SQLite Database Integrity
+        run: |
+          python -c "
+          import sqlite3
+          conn = sqlite3.connect('file:statllm.db?mode=ro', uri=True)
+          res = conn.execute('PRAGMA quick_check;').fetchall()
+          assert res == [('ok',)], f'Quick check failed: {res}'
+          total = conn.execute('SELECT COUNT(*) FROM samples').fetchone()[0]
+          models = conn.execute('SELECT COUNT(*) FROM models').fetchone()[0]
+          assert total >= 1000, f'Expected at least 1000 samples, got {total}'
+          print(f'Database verified healthy: {total} empirical samples across {models} models.')
+          "
+
+      - name: Verify Documentation Architecture
+        run: python3 scripts/check_docs_architecture.py
+
+      - name: Run Test Suite
+        run: pytest -v tests/
+
   docker:
-    name: Build & Push Container Image
+    name: Build, Smoke Test & Push Container Image
+    needs: [verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -28,8 +92,46 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Build Local Image for Container Smoke Test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: statllm:smoke
+          cache-from: type=gha
+
+      - name: Run Container /api/stats Smoke Test
+        run: |
+          docker run -d --name statllm-smoke -p 18008:8000 statllm:smoke
+          python3 -c "
+          import json, time, urllib.request
+
+          deadline = time.time() + 30.0
+          last_err = None
+          while time.time() < deadline:
+              try:
+                  with urllib.request.urlopen('http://127.0.0.1:18008/api/stats', timeout=5) as resp:
+                      assert resp.status == 200, f'Unexpected status: {resp.status}'
+                      data = json.loads(resp.read().decode('utf-8'))
+                      assert data.get('total_samples', 0) >= 1000, f'Unexpected stats payload: {data}'
+                      assert len(data.get('model_breakdown', [])) >= 1, 'Empty model_breakdown'
+                      print('Container smoke test passed:', data['total_samples'], 'samples')
+                      raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  last_err = exc
+                  time.sleep(1.0)
+          raise RuntimeError(f'Container /api/stats smoke test failed: {last_err}')
+          "
+
+      - name: Stop Smoke Test Container
+        if: always()
+        run: docker rm -f statllm-smoke >/dev/null 2>&1 || true
+
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -42,7 +144,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
             type=sha,format=short,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -53,7 +155,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

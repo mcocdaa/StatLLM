@@ -6,9 +6,12 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: Run Pytest & Database Verification
+    name: Lint, Config, Docs & Pytest
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -28,8 +31,17 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-        pip install pytest pytest-asyncio
+        pip install pytest pytest-asyncio ruff
         pip install -e .
+
+    - name: Lint with Ruff
+      run: ruff check statllm/ web/ tests/ scripts/check_docs_architecture.py scripts/audit_i18n.py scripts/collect.py scripts/build_stability_data.py scripts/precompute_matrices.py
+
+    - name: Validate Docker Compose Configuration
+      run: docker compose config --quiet
+
+    - name: Verify Documentation Architecture
+      run: python3 scripts/check_docs_architecture.py
 
     - name: Verify SQLite Database Integrity
       run: |
