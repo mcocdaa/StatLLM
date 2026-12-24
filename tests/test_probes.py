@@ -636,7 +636,15 @@ def test_seed_data_covers_all_primary_probes_and_honors_has_dup(tmp_path):
 
 
 def test_cli_probes_seed_guard_and_eval(tmp_path, capsys):
-    # 1. `statllm probes` must work without KeyError
+    from statllm import __version__
+
+    # 0. `statllm --version` prints package version and exits 0
+    with pytest.raises(SystemExit) as ver_exc:
+        cli_mod.main(["--version"])
+    assert ver_exc.value.code == 0
+    assert f"statllm {__version__}" in capsys.readouterr().out
+
+    # 1. `statllm probes` (text and --json) must work without KeyError
     cli_mod.main(["probes"])
     out = capsys.readouterr().out
     for pid in ALL_PROBES:
@@ -644,7 +652,18 @@ def test_cli_probes_seed_guard_and_eval(tmp_path, capsys):
     assert "Vocab size: 99000" in out
     assert "Vocab size: 2205" in out
 
-    # 2. `statllm seed` without --force must exit non-zero and warn about AGENTS.md Invariant #1
+    cli_mod.main(["probes", "--json"])
+    probes_json = json.loads(capsys.readouterr().out)
+    assert isinstance(probes_json, list)
+    assert {p["id"] for p in probes_json} == set(ALL_PROBES.keys())
+
+    # 2a. `statllm seed --force` without explicit --db must fail (prevents accidental statllm.db overwrite)
+    with pytest.raises(SystemExit) as missing_db_exc:
+        cli_mod.main(["seed", "--force"])
+    assert missing_db_exc.value.code != 0
+    _ = capsys.readouterr()
+
+    # 2b. `statllm seed` without --force must exit non-zero and warn about AGENTS.md Invariant #1
     db_path = tmp_path / "cli_test.db"
     with pytest.raises(SystemExit) as exc_info:
         cli_mod.main(["seed", "--db", str(db_path)])
@@ -653,7 +672,7 @@ def test_cli_probes_seed_guard_and_eval(tmp_path, capsys):
     assert "AGENTS.md" in err or "--force" in err
     assert not db_path.exists()
 
-    # 3. `statllm seed --force` succeeds
+    # 3. `statllm seed --db <path> --force` succeeds
     cli_mod.main(["seed", "--db", str(db_path), "--samples", "6", "--force"])
     _ = capsys.readouterr()
     assert db_path.exists()
@@ -670,3 +689,26 @@ def test_cli_probes_seed_guard_and_eval(tmp_path, capsys):
     assert "Closed-World Posterior" in out_valid
     assert "Independent Fitness:" in out_valid
     assert "Posteriors:" in out_valid
+
+    # 6. `statllm eval --json` emits pure structured JSON
+    cli_mod.main(["eval", "--db", str(db_path), "--probe", "arr_int5", "[27, 44, 83, 5, 61]", "--json"])
+    eval_json = json.loads(capsys.readouterr().out)
+    assert "top_model" in eval_json
+    assert "independent_fitness" in eval_json
+    assert "posteriors" in eval_json
+    assert "ood_assessment" in eval_json
+
+    # 7. `statllm eval --input <json> --lambda 0.3 --json` supports multi-probe batch evaluation
+    batch_file = tmp_path / "batch.json"
+    batch_file.write_text(
+        json.dumps([
+            {"probe_id": "arr_int5", "raw_text": "[27, 44, 83, 5, 61]"},
+            {"probe_id": "arr_letter5", "raw_text": '["K", "W", "B", "R", "M"]'},
+        ]),
+        encoding="utf-8",
+    )
+    cli_mod.main(["eval", "--db", str(db_path), "--input", str(batch_file), "--lambda", "0.3", "--json"])
+    batch_json = json.loads(capsys.readouterr().out)
+    assert batch_json["sample_count"] == 2
+    assert batch_json["unique_probes_tested"] == 2
+    assert batch_json["positional_lambda"] == pytest.approx(0.3)

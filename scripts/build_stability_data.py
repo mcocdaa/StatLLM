@@ -21,7 +21,8 @@ from typing import Dict, Any, List, Tuple
 import numpy as np
 
 from statllm.database import Database
-from statllm.engine import LikelihoodEvaluator, EXACT_PROBE_VOCAB_SIZES
+from statllm.engine import LikelihoodEvaluator
+from statllm.likelihood import EXACT_PROBE_VOCAB_SIZES
 from statllm.matrix import get_probe_matrix, _extract_features_for_loo
 from statllm.pooling import (
     CALIBRATION_OBJECTIVE_WEIGHTS,

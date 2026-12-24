@@ -3,34 +3,85 @@ StatLLM Command Line Interface.
 """
 
 import argparse
-import sys
 import json
-from typing import Optional, List
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import uvicorn
+
+from statllm import __version__
 from statllm.database import Database
 from statllm.engine import LikelihoodEvaluator
-from statllm.seed_data import seed_database
 from statllm.probes import list_probes
+from statllm.seed_data import seed_database
+
+
+def _load_batch_submissions(input_arg: str) -> List[Dict[str, str]]:
+    if input_arg == "-":
+        raw_content = sys.stdin.read()
+    else:
+        raw_content = Path(input_arg).read_text(encoding="utf-8")
+
+    payload: Any = json.loads(raw_content)
+    if isinstance(payload, dict) and "submissions" in payload:
+        items = payload["submissions"]
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        raise ValueError(
+            "Batch input JSON must be a list of {'probe_id', 'raw_text'} objects "
+            "or an object with a 'submissions' list."
+        )
+
+    if not isinstance(items, list) or not items:
+        raise ValueError("Batch input must contain at least one submission.")
+
+    normalized: List[Dict[str, str]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict) or "probe_id" not in item or "raw_text" not in item:
+            raise ValueError(
+                f"Submission #{idx + 1} must be an object with 'probe_id' and 'raw_text' keys."
+            )
+        normalized.append({
+            "probe_id": str(item["probe_id"]),
+            "raw_text": str(item["raw_text"]),
+        })
+    return normalized
 
 
 def main(argv: Optional[List[str]] = None):
     parser = argparse.ArgumentParser(
         prog="statllm",
-        description="StatLLM: Statistical LLM Fingerprinting & Model Attribution Framework"
+        description="StatLLM: Statistical LLM Fingerprinting & Model Attribution Framework",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Command: seed
     seed_p = subparsers.add_parser(
         "seed",
-        help="Initialize and seed a test/dev database with synthetic fixture distributions (requires --force)"
+        help="Initialize and seed a test/dev database with synthetic fixture distributions (requires --db and --force)",
     )
-    seed_p.add_argument("--db", default="statllm.db", help="Database file path (default: statllm.db)")
-    seed_p.add_argument("--samples", type=int, default=150, help="Samples per probe per model (default: 150)")
+    seed_p.add_argument(
+        "--db",
+        required=True,
+        help="Target test/dev database file path (required; never point at production statllm.db)",
+    )
+    seed_p.add_argument(
+        "--samples",
+        type=int,
+        default=150,
+        help="Samples per probe per model (default: 150)",
+    )
     seed_p.add_argument(
         "--force",
         action="store_true",
-        help="Confirm wiping the target database and writing synthetic fixture data (see AGENTS.md Invariant #1)"
+        help="Confirm wiping the target database and writing synthetic fixture data (see AGENTS.md Invariant #1)",
     )
 
     # Command: stats
@@ -38,7 +89,13 @@ def main(argv: Optional[List[str]] = None):
     stats_p.add_argument("--db", default="statllm.db", help="Database file path")
 
     # Command: probes
-    subparsers.add_parser("probes", help="List all standardized probe questions")
+    probes_p = subparsers.add_parser("probes", help="List all standardized probe questions")
+    probes_p.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Output standardized probes as structured JSON",
+    )
 
     # Command: serve
     serve_p = subparsers.add_parser("serve", help="Start the StatLLM Web UI server")
@@ -47,10 +104,36 @@ def main(argv: Optional[List[str]] = None):
     serve_p.add_argument("--db", default="statllm.db", help="Database file path")
 
     # Command: eval
-    eval_p = subparsers.add_parser("eval", help="Evaluate a sample from CLI")
+    eval_p = subparsers.add_parser("eval", help="Evaluate single or batch probe responses from CLI")
     eval_p.add_argument("--db", default="statllm.db", help="Database file path")
-    eval_p.add_argument("--probe", required=True, help="Probe ID (e.g. arr_int5, arr_color5)")
-    eval_p.add_argument("text", help="Raw model response text")
+    eval_p.add_argument(
+        "--probe",
+        help="Probe ID (e.g. arr_int5, arr_color5); required unless --input is supplied",
+    )
+    eval_p.add_argument(
+        "--input",
+        default=None,
+        help="Path to JSON file (or '-' for stdin) with submissions list or {'submissions': [...]}",
+    )
+    eval_p.add_argument(
+        "--lambda",
+        dest="positional_lambda",
+        type=float,
+        default=None,
+        help="Jelinek-Mercer positional sensitivity weight in [0.0, 1.0]",
+    )
+    eval_p.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Output structured evaluation JSON",
+    )
+    eval_p.add_argument(
+        "text",
+        nargs="?",
+        default=None,
+        help="Raw model response text (required unless --input is supplied)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -61,12 +144,12 @@ def main(argv: Optional[List[str]] = None):
                 "Per AGENTS.md Invariant #1 (Zero-Synthetic Empirical Invariant), production baseline "
                 "databases (e.g., statllm.db) must contain 100% real LLM API observations.\n"
                 "Re-run with --force ONLY when initializing a temporary test/development database.",
-                file=sys.stderr
+                file=sys.stderr,
             )
             sys.exit(1)
         print(
             f"[WARNING] Overwriting '{args.db}' with synthetic test fixture data (--force supplied).",
-            file=sys.stderr
+            file=sys.stderr,
         )
         db = Database(args.db)
         seed_database(db, samples_per_probe=args.samples)
@@ -79,24 +162,50 @@ def main(argv: Optional[List[str]] = None):
         print(json.dumps(stats, indent=2, ensure_ascii=False))
 
     elif args.command == "probes":
-        for p in list_probes():
-            print(f"[{p['id']}] {p['title']}")
-            print(f"  Prompt: {p['prompt']}")
-            print(
-                f"  Category: {p['category']} | Length: {p['expected_length']} | "
-                f"Vocab size: {p['element_vocab_size']}\n"
-            )
+        probes = list_probes()
+        if args.as_json:
+            print(json.dumps(probes, indent=2, ensure_ascii=False))
+        else:
+            for p in probes:
+                print(f"[{p['id']}] {p['title']}")
+                print(f"  Prompt: {p['prompt']}")
+                print(
+                    f"  Category: {p['category']} | Length: {p['expected_length']} | "
+                    f"Vocab size: {p['element_vocab_size']}\n"
+                )
 
     elif args.command == "serve":
         from web.app import create_app
+
         app = create_app(db_path=args.db)
         print(f"Starting StatLLM server at http://{args.host}:{args.port}")
         uvicorn.run(app, host=args.host, port=args.port)
 
     elif args.command == "eval":
+        if args.positional_lambda is not None and not (0.0 <= args.positional_lambda <= 1.0):
+            eval_p.error("--lambda must be between 0.0 and 1.0")
+
+        if args.input is not None:
+            if args.probe is not None or args.text is not None:
+                eval_p.error("--input cannot be combined with --probe or positional text")
+            try:
+                submissions = _load_batch_submissions(args.input)
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                print(f"[ERROR] Invalid batch input: {exc}", file=sys.stderr)
+                sys.exit(2)
+        else:
+            if not args.probe or args.text is None:
+                eval_p.error("Provide either --input <file|-> or both --probe <id> and <text>")
+            submissions = [{"probe_id": args.probe, "raw_text": args.text}]
+
         db = Database(args.db)
         evaluator = LikelihoodEvaluator(db)
-        res = evaluator.evaluate([{"probe_id": args.probe, "raw_text": args.text}])
+        res = evaluator.evaluate(submissions, positional_lambda=args.positional_lambda)
+
+        if args.as_json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return
+
         print("\n--- StatLLM Evaluation Result ---")
 
         if res.get("has_invalid_submissions"):

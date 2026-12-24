@@ -386,3 +386,26 @@ def test_no_host_path_leaks_in_tracked_files():
             if leak_re.search(line):
                 leaks.append(f"{rel_path}:{lineno}: {line.strip()[:100]}")
     assert not leaks, "Host path leaks detected:\n" + "\n".join(leaks)
+
+
+def test_version_parity_across_package_and_deploy_configs():
+    """Ensures package version stays in lockstep across pyproject.toml, statllm, compose, and deploy files."""
+    import tomllib
+    import statllm
+
+    pyproject_ver = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    pkg_ver = statllm.__version__
+    assert pyproject_ver == pkg_ver, f"pyproject.toml ({pyproject_ver}) != statllm.__version__ ({pkg_ver})"
+
+    tag = f"v{pkg_ver}"
+    compose_txt = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert f"ghcr.io/mcocdaa/statllm:{tag}" in compose_txt, f"docker-compose.yml missing image tag {tag}"
+
+    env_example = (REPO_ROOT / "deploy/.env.example").read_text(encoding="utf-8")
+    assert f"TAG={tag}" in env_example, f"deploy/.env.example missing TAG={tag}"
+
+    init_sh = (REPO_ROOT / "deploy/init.sh").read_text(encoding="utf-8")
+    assert f'TAG="${{TAG:-{tag}}}"' in init_sh, f"deploy/init.sh missing default TAG {tag}"
+
+    deploy_readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert f"TAG={tag} ./init.sh" in deploy_readme, f"deploy/README.md missing TAG={tag} example"

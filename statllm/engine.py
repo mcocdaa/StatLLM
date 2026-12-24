@@ -6,8 +6,6 @@ Coordinates:
 2. Single-probe likelihood algebra & exact analytical H0 combinatorics (`statllm.likelihood`).
 3. LOO-CV calibrated scalar log-linear pooling & H_pop OOD specificity (`statllm.pooling`).
 4. Submission-level block bootstrap CIs & finite-reference sample advisory (`statllm.uncertainty`).
-
-Re-exports core scoring symbols for full backwards compatibility with callers and tests.
 """
 
 import math
@@ -17,43 +15,23 @@ import numpy as np
 
 from statllm.database import Database
 from statllm.likelihood import (
-    BIG5_EXACT_BETA,
-    CVC_CONSONANTS,
-    CVC_VOWELS,
     DEFAULT_BETA,
     DEFAULT_POSITIONAL_LAMBDA,
     EXACT_PROBE_VOCAB_SIZES,
-    FITNESS_SIGMOID_SCALE,
-    SKIP_HAS_DUP_PROBES,
-    _build_probe_precomp,
-    _exact_has_consec_null_prob,
-    _exact_has_dup_null_prob,
-    _exact_is_sorted_null_prob,
-    _is_valid_big5,
-    _is_valid_cvc,
-    _sigmoid,
     build_probe_precomp,
     compute_independent_fitness,
-    exact_has_consecutive_int_prob,
     get_interpolated_token_prob,
     get_token_prob,
     log_likelihoods_to_posteriors,
     score_record,
     score_record_detailed,
-    sigmoid,
-    stirling_second_kind,
 )
 from statllm.pooling import (
-    CALIBRATION_OBJECTIVE_WEIGHTS,
-    CALIBRATION_WEIGHT_MAX,
-    CALIBRATION_WEIGHT_MIN,
     compute_ood_assessment,
     compute_robust_attribution,
 )
 from statllm.probes import ALL_PROBES, PROBES, get_probe
 from statllm.uncertainty import (
-    REF_VAR_SCALE,
-    _REF_VAR_SCALE,
     compute_confidence_intervals,
     compute_sample_advisory,
 )
@@ -73,28 +51,7 @@ __all__ = [
     "LikelihoodEvaluator",
     "DEFAULT_BETA",
     "DEFAULT_POSITIONAL_LAMBDA",
-    "FITNESS_SIGMOID_SCALE",
-    "BIG5_EXACT_BETA",
-    "CALIBRATION_WEIGHT_MIN",
-    "CALIBRATION_WEIGHT_MAX",
-    "CALIBRATION_OBJECTIVE_WEIGHTS",
-    "REF_VAR_SCALE",
-    "_REF_VAR_SCALE",
-    "CVC_CONSONANTS",
-    "CVC_VOWELS",
     "EXACT_PROBE_VOCAB_SIZES",
-    "SKIP_HAS_DUP_PROBES",
-    "_is_valid_cvc",
-    "_is_valid_big5",
-    "_exact_has_dup_null_prob",
-    "_exact_is_sorted_null_prob",
-    "_exact_has_consec_null_prob",
-    "exact_has_consecutive_int_prob",
-    "stirling_second_kind",
-    "build_probe_precomp",
-    "_build_probe_precomp",
-    "sigmoid",
-    "_sigmoid",
     "PROBES",
     "ALL_PROBES",
 ]

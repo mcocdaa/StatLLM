@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 
 from statllm.database import Database
-from statllm.engine import (
+from statllm.engine import LikelihoodEvaluator
+from statllm.likelihood import (
     CVC_CONSONANTS,
     CVC_VOWELS,
-    LikelihoodEvaluator,
-    _build_probe_precomp,
+    build_probe_precomp,
 )
 from statllm.seed_data import seed_database
 
@@ -98,7 +98,7 @@ def test_engine_probability_conservation(temp_db):
         p_global_sum = sum(evaluator.get_token_prob(counts_dict, tot, v, 26) for v in vocab_let)
         assert abs(p_global_sum - 1.0) < 1e-6
 
-        pre_let = _build_probe_precomp(counts_dict, "arr_letter5")
+        pre_let = build_probe_precomp(counts_dict, "arr_letter5")
         for pos in range(5):
             pt = pre_let["pos_totals"].get(pos, 0.0)
             for lam in [0.0, 0.3, 0.5, 0.8, 1.0]:
@@ -133,7 +133,7 @@ def test_engine_probability_conservation(temp_db):
 
     for label, cd_b5 in [("post-rebuild", cd_post), ("pre-rebuild-fallback", cd_pre), ("zero-sample", {})]:
         tot_b5 = 15.0 if cd_b5 else 0.0
-        pre_b5 = _build_probe_precomp(cd_b5, "arr_int_big5") if tot_b5 > 0 else None
+        pre_b5 = build_probe_precomp(cd_b5, "arr_int_big5") if tot_b5 > 0 else None
         total_p = 0.0
         for x in range(1000, 100000):
             rec = {
@@ -154,7 +154,7 @@ def test_engine_probability_conservation(temp_db):
         "perm:1,2,3,4,5": 2.0,
         "1": 18.0, "2": 18.0, "3": 18.0, "4": 18.0, "5": 18.0,
     }
-    pre_perm = _build_probe_precomp(cd_perm, "arr_perm5")
+    pre_perm = build_probe_precomp(cd_perm, "arr_perm5")
     sum_perm = 0.0
     for perm_tuple in itertools.permutations([1, 2, 3, 4, 5]):
         canon = ",".join(str(x) for x in perm_tuple)
@@ -190,7 +190,7 @@ def test_engine_probability_conservation(temp_db):
         # Polluted legacy non-CVC entries must NOT distort strict CVC conservation:
         "bla": 5.0, "pos:0:bla": 5.0, "vow:l": 5.0, "coda:a": 5.0,
     }
-    pre_cvc = _build_probe_precomp(cd_cvc, "arr_pseudo_cvc5")
+    pre_cvc = build_probe_precomp(cd_cvc, "arr_pseudo_cvc5")
     sum_cvc = 0.0
     for c1 in CVC_CONSONANTS:
         for v in CVC_VOWELS:

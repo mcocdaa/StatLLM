@@ -11,8 +11,8 @@ from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
 
 from statllm.database import Database
-from statllm.engine import (
-    LikelihoodEvaluator,
+from statllm.engine import LikelihoodEvaluator
+from statllm.likelihood import (
     EXACT_PROBE_VOCAB_SIZES,
     _is_valid_big5,
     _is_valid_cvc,
