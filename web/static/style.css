@@ -1,5 +1,23 @@
 /* StatLLM Dual-Theme Academic Styles */
 
+/* Stable tabular numerics across metrics, badges, tables, and sliders */
+.tabular-nums,
+.font-mono,
+table td,
+table th {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visible focus rings for keyboard navigation */
+:focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: 2px;
+}
+
+html.dark :focus-visible {
+  outline-color: #38bdf8;
+}
+
 /* Navigation tabs active state */
 .nav-tab.active {
   background-color: #f1f5f9;
@@ -13,6 +31,88 @@ html.dark .nav-tab.active {
   color: rgb(56 189 248);
   border: 1px solid rgb(12 74 110);
   box-shadow: 0 4px 6px -1px rgba(2, 132, 199, 0.1), 0 2px 4px -2px rgba(2, 132, 199, 0.1);
+}
+
+/* Native top-layer <dialog> modals */
+dialog.statllm-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: min(100% - 2rem, 32rem);
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow: visible;
+}
+
+dialog.statllm-dialog.statllm-dialog-sm {
+  width: min(100% - 2rem, 28rem);
+}
+
+dialog.statllm-dialog:not([open]) {
+  display: none;
+}
+
+dialog.statllm-dialog::backdrop {
+  background-color: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+}
+
+/* Shared top-layer popover="manual" tooltip */
+.statllm-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.5rem;
+  border: 1px solid #334155;
+  background-color: #0f172a;
+  color: #f8fafc;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  max-width: min(320px, calc(100vw - 16px));
+  white-space: pre-line;
+  word-break: break-word;
+  pointer-events: none;
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.38);
+  z-index: 60;
+}
+
+html.dark .statllm-tooltip {
+  background-color: #1e293b;
+  border-color: #475569;
+  color: #f8fafc;
+  box-shadow: 0 12px 28px -6px rgba(0, 0, 0, 0.6);
+}
+
+.statllm-tooltip:not(:popover-open):not(.is-open) {
+  display: none;
+}
+
+/* Top-layer popover="manual" toast notification region */
+.statllm-toast-layer {
+  position: fixed;
+  inset: auto 1.5rem 1.5rem auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+  max-width: min(420px, calc(100vw - 2rem));
+}
+
+.statllm-toast-layer:popover-open,
+.statllm-toast-layer.is-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.statllm-toast-layer:not(:popover-open):not(.is-open) {
+  display: none;
 }
 
 /* Submission row transition */

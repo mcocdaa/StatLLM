@@ -163,6 +163,7 @@ def audit(
                     }
                     if (el.placeholder) texts.push({type: "placeholder", val: el.placeholder});
                     if (el.title) texts.push({type: "title", val: el.title});
+                    if (el.dataset && el.dataset.tooltip) texts.push({type: "tooltip", val: el.dataset.tooltip});
                     for (const item of texts) {
                         if (re.test(item.val)) {
                             hits.push({

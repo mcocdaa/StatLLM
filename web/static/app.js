@@ -15,6 +15,238 @@ let lastSubmittedDomIndices = [];
 let mismatchClickBound = false;
 let matrixHeatmapClickBound = false;
 
+// Async request race & abort guards
+let initialLoadController = null;
+let initialLoadSeq = 0;
+let evalController = null;
+let evalReqSeq = 0;
+let dbStatsController = null;
+let dbStatsReqSeq = 0;
+let matrixController = null;
+let matrixReqSeq = 0;
+let singleProbeController = null;
+let singleProbeReqSeq = 0;
+
+function isImeComposing(e) {
+  return Boolean(e && (e.isComposing || e.keyCode === 229));
+}
+
+function hasOpenModalDialog() {
+  return Boolean(document.querySelector("dialog[open]"));
+}
+
+function showInlineError(containerId, message) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.textContent = message;
+  el.classList.remove("hidden");
+}
+
+function clearInlineError(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.textContent = "";
+  el.classList.add("hidden");
+}
+
+// Shared top-layer popover="manual" tooltip state
+let activeTooltipTrigger = null;
+let tooltipListenersBound = false;
+
+function isTooltipVisible(tipEl) {
+  if (!tipEl) return false;
+  try {
+    if (tipEl.matches(":popover-open")) return true;
+  } catch (_) {}
+  return tipEl.classList.contains("is-open");
+}
+
+function hideSharedTooltip() {
+  const tipEl = document.getElementById("statllm-tooltip");
+  activeTooltipTrigger = null;
+  if (!tipEl) return;
+  if (typeof tipEl.hidePopover === "function") {
+    try {
+      if (tipEl.matches(":popover-open")) tipEl.hidePopover();
+    } catch (_) {}
+  }
+  tipEl.classList.remove("is-open");
+}
+
+function positionSharedTooltip(triggerEl, tipEl) {
+  const rect = triggerEl.getBoundingClientRect();
+  const margin = 8;
+  const gap = 8;
+  const tipRect = tipEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(margin, Math.min(vw - tipRect.width - margin, left));
+
+  let top = rect.top - tipRect.height - gap;
+  if (top < margin) {
+    top = rect.bottom + gap;
+  }
+  if (top + tipRect.height > vh - margin) {
+    top = Math.max(margin, vh - tipRect.height - margin);
+  }
+
+  tipEl.style.left = `${Math.round(left)}px`;
+  tipEl.style.top = `${Math.round(top)}px`;
+}
+
+function showSharedTooltip(triggerEl) {
+  const tipEl = document.getElementById("statllm-tooltip");
+  if (!tipEl || !triggerEl) return;
+  const text = (triggerEl.getAttribute("data-tooltip") || "").trim();
+  if (!text) {
+    hideSharedTooltip();
+    return;
+  }
+
+  activeTooltipTrigger = triggerEl;
+  tipEl.textContent = text;
+  if (typeof tipEl.showPopover === "function") {
+    try {
+      if (!tipEl.matches(":popover-open")) tipEl.showPopover();
+    } catch (_) {
+      tipEl.classList.add("is-open");
+    }
+  } else {
+    tipEl.classList.add("is-open");
+  }
+  positionSharedTooltip(triggerEl, tipEl);
+}
+
+function setTooltip(el, text) {
+  if (!el) return;
+  el.removeAttribute("title");
+  if (text) {
+    el.setAttribute("data-tooltip", text);
+    if (activeTooltipTrigger === el) {
+      showSharedTooltip(el);
+    }
+  } else {
+    el.removeAttribute("data-tooltip");
+    if (activeTooltipTrigger === el) {
+      hideSharedTooltip();
+    }
+  }
+}
+
+function initTooltipController() {
+  if (tooltipListenersBound) return;
+  tooltipListenersBound = true;
+
+  document.addEventListener("mouseover", (e) => {
+    const trigger = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
+    if (trigger && trigger !== activeTooltipTrigger) {
+      showSharedTooltip(trigger);
+    } else if (!trigger && activeTooltipTrigger) {
+      hideSharedTooltip();
+    }
+  });
+
+  document.addEventListener("mouseout", (e) => {
+    if (!activeTooltipTrigger) return;
+    const related = e.relatedTarget;
+    if (related && activeTooltipTrigger.contains(related)) return;
+    const nextTrigger = related && related.closest ? related.closest("[data-tooltip]") : null;
+    if (nextTrigger) {
+      showSharedTooltip(nextTrigger);
+    } else {
+      hideSharedTooltip();
+    }
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const trigger = e.target && e.target.closest ? e.target.closest("[data-tooltip]") : null;
+    if (trigger) {
+      showSharedTooltip(trigger);
+    }
+  });
+
+  document.addEventListener("focusout", (e) => {
+    if (!activeTooltipTrigger) return;
+    const related = e.relatedTarget;
+    if (!related || !activeTooltipTrigger.contains(related)) {
+      hideSharedTooltip();
+    }
+  });
+
+  window.addEventListener("scroll", hideSharedTooltip, true);
+  window.addEventListener("resize", hideSharedTooltip);
+  window.addEventListener("blur", hideSharedTooltip);
+
+  // WCAG 1.4.13: Escape dismisses only the tooltip without closing a parent <dialog>
+  document.addEventListener("keydown", (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === "Escape") {
+      const tipEl = document.getElementById("statllm-tooltip");
+      if (isTooltipVisible(tipEl)) {
+        hideSharedTooltip();
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  }, true);
+}
+
+let dialogsInitialized = false;
+function initNativeDialogs() {
+  if (dialogsInitialized) return;
+  dialogsInitialized = true;
+
+  const importModal = document.getElementById("import-modal");
+  if (importModal) {
+    importModal.addEventListener("close", () => {
+      importModal.returnValue = "";
+      hideSharedTooltip();
+      clearInlineError("import-modal-error");
+      const input = document.getElementById("archive-file-input");
+      if (input) input.value = "";
+      const tokenInput = document.getElementById("import-admin-token");
+      if (tokenInput) tokenInput.value = "";
+    });
+    importModal.addEventListener("cancel", (e) => {
+      if (isImeComposing(e)) {
+        e.preventDefault();
+      }
+    });
+    importModal.addEventListener("click", (e) => {
+      if (e.target === importModal) closeImportModal();
+    });
+  }
+
+  const contribModal = document.getElementById("contribute-modal");
+  if (contribModal) {
+    contribModal.addEventListener("close", () => {
+      contribModal.returnValue = "";
+      hideSharedTooltip();
+      clearInlineError("contribute-modal-error");
+    });
+    contribModal.addEventListener("cancel", (e) => {
+      if (isImeComposing(e)) {
+        e.preventDefault();
+      }
+    });
+    contribModal.addEventListener("click", (e) => {
+      if (e.target === contribModal) closeContributeModal();
+    });
+  }
+
+  // Clear inline validation errors as soon as the user edits the offending input
+  const claimedInput = document.getElementById("claimed-model-input");
+  if (claimedInput) claimedInput.addEventListener("input", () => clearInlineError("eval-validation-error"));
+  const contribModel = document.getElementById("modal-contribute-model");
+  if (contribModel) contribModel.addEventListener("input", () => clearInlineError("contribute-modal-error"));
+  const contribRaw = document.getElementById("modal-contribute-raw");
+  if (contribRaw) contribRaw.addEventListener("input", () => clearInlineError("contribute-modal-error"));
+  const matrixLiveInput = document.getElementById("matrix-live-input");
+  if (matrixLiveInput) matrixLiveInput.addEventListener("input", () => clearInlineError("matrix-live-error"));
+}
+
 /**
  * HTML escaping helper to prevent Stored/Reflected XSS in innerHTML templates
  */
@@ -60,9 +292,31 @@ function formatDisplayToken(tok) {
   return tok;
 }
 
-// Sun & Moon SVGs (Clean, professional, NO emojis)
-const SUN_SVG = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>`;
-const MOON_SVG = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>`;
+// Monochrome inline SVGs (Zero Unicode emojis as UI icons)
+const SUN_SVG = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>`;
+const MOON_SVG = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>`;
+const ICON_CHECK = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M5 13l4 4L19 7"></path></svg>`;
+const ICON_WARN = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>`;
+const ICON_ERROR = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M6 18L18 6M6 6l12 12"></path></svg>`;
+const ICON_BOLT = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>`;
+
+function getLocalizedProbeTitle(probeId) {
+  const item = PROBE_I18N[probeId];
+  if (item) {
+    return currentLang === "en" ? item.en_title : item.zh_title;
+  }
+  const found = (PROBES_DATA || []).find(p => p.id === probeId);
+  return (found && found.title) || probeId;
+}
+
+function getShortProbeLabel(probeId) {
+  const full = getLocalizedProbeTitle(probeId);
+  const idx = full.indexOf(":");
+  if (idx > 0 && idx <= 4) {
+    return full.slice(0, idx);
+  }
+  return full.length > 14 ? `${full.slice(0, 14)}…` : full;
+}
 
 // Bilingual dictionary for probes (Ordered strictly by empirical Out-of-Sample MDI: Q1..Q12)
 const PROBE_I18N = {
@@ -144,12 +398,10 @@ const PROBE_I18N = {
 const I18N = {
   zh: {
     doc_title: "StatLLM - 大模型统计指纹与黑盒归因平台",
-    brand_subtitle: "统计指纹归因",
     nav_lab: "模型鉴定",
     nav_matrix: "单题透视",
     nav_theory: "统计原理",
     nav_db: "底库基准",
-    db_badge_suffix: "条真实 API 样本",
     theme_dark: "暗色",
     theme_light: "亮色",
     title_lang_toggle: "切换为英文",
@@ -160,10 +412,6 @@ const I18N = {
 
     hero_title: "根据回答精准鉴定大模型底座",
     hero_desc: "基于离散多项分布偏置与指令遵从特征，向黑盒模型发送标准离散探针并结合 LOO-CV 标量对数线性池化、双基线（$H_0$ 均匀零假设 + $H_{\\text{pop}}$ 通用大模型背景）开域 OOD 诊断与分层轮次级 $B=800$ 块状 Bootstrap 置信区间实现精准溯源。",
-    chip_probes: "✓ 5 核心 + 7 扩展离散探针",
-    chip_jm: "✓ Jelinek-Mercer 位置插值 + LOO-CV 池化",
-    chip_boot: "✓ B=800 分层块状 Bootstrap 置信区间",
-    chip_api: "✓ 严格零合成真实 API 底库",
 
     sub_title: "待测样本输入",
     sub_subtitle: "(逐条记录探针与模型实际回答)",
@@ -257,7 +505,7 @@ const I18N = {
     robust_raw_col_sub: "等权似然 Log-Sum-Exp 归一化后验 (总和 Σ=100%)",
     robust_breakdown_title: "头号竞争模型逐题支持与权重明细",
     robust_th_seq: "序号",
-    robust_th_probe_id: "题目 ID",
+    robust_th_probe_id: "探针题目",
     robust_th_favored: "支持偏向 (ΔLL)",
     robust_th_downside: "历史下尾赤字 (<0)",
     robust_th_weight: "校准权重 w",
@@ -300,7 +548,7 @@ const I18N = {
     modal_import_mode_label: "导入策略：",
     modal_import_opt_merge: "增量合并 (保留现有，去重导入)",
     modal_import_opt_replace: "全量覆盖 (重置底库为新快照)",
-    modal_import_token_label: "管理员令牌 (STATLLM_ADMIN_TOKEN)：",
+    modal_import_token_label: "管理员令牌：",
     modal_import_token_placeholder: "输入服务端配置的管理员令牌",
     modal_cancel: "取消",
     modal_choose_file: "选择 ZIP 文件",
@@ -352,6 +600,9 @@ const I18N = {
     matrix_tip_winrate: "胜率",
     matrix_tip_spread50: "50% 散布",
     matrix_tip_spread90: "90% 散布",
+    outlier_outside_90: "落在 90% 散布区间外 (离群样本)",
+    outlier_within_50: "处于 50% 散布区间内",
+    outlier_within_90: "处于 90% 散布区间内",
 
     footer_license: "StatLLM 开源项目 · 遵循 MIT 开源协议",
     footer_repo: "GitHub 仓库",
@@ -360,12 +611,10 @@ const I18N = {
   },
   en: {
     doc_title: "StatLLM - LLM Statistical Fingerprinting & Attribution Engine",
-    brand_subtitle: "Statistical Attribution",
     nav_lab: "Identification Lab",
     nav_matrix: "Single-Probe Lab",
     nav_theory: "Methodology",
     nav_db: "Benchmark Database",
-    db_badge_suffix: "Real API Samples",
     theme_dark: "Dark",
     theme_light: "Light",
     title_lang_toggle: "Switch to Chinese",
@@ -376,10 +625,6 @@ const I18N = {
 
     hero_title: "Attribution of Foundation LLMs via Statistical Probes",
     hero_desc: "Leveraging discrete multinomial generation biases and instruction compliance, StatLLM evaluates black-box models via LOO-CV scalar log-linear pooling, dual-baseline ($H_0$ uniform + $H_{\\text{pop}}$ generic LLM) open-world OOD diagnostics, and probe-stratified submission-level $B=800$ block Bootstrap confidence intervals.",
-    chip_probes: "✓ 5 Core + 7 Extended Discrete Probes",
-    chip_jm: "✓ Jelinek-Mercer Positional + LOO-CV Pooling",
-    chip_boot: "✓ B=800 Stratified Block Bootstrap CI",
-    chip_api: "✓ Zero Synthetic Empirical API DB",
 
     sub_title: "Sample Evaluation Input",
     sub_subtitle: "(Record probes and model responses line-by-line)",
@@ -473,7 +718,7 @@ const I18N = {
     robust_raw_col_sub: "Equal-weighted Log-Sum-Exp normalized posterior (All candidates sum to Σ=100%)",
     robust_breakdown_title: "Top Competitor Per-Probe Support & Calibration Breakdown",
     robust_th_seq: "#",
-    robust_th_probe_id: "Probe ID",
+    robust_th_probe_id: "Probe",
     robust_th_favored: "Favored Model (ΔLL)",
     robust_th_downside: "Downside Deficit (<0)",
     robust_th_weight: "Calibrated Weight w",
@@ -516,7 +761,7 @@ const I18N = {
     modal_import_mode_label: "Import Strategy:",
     modal_import_opt_merge: "Incremental Merge (Keep existing, skip duplicates)",
     modal_import_opt_replace: "Full Replace (Reset database to snapshot)",
-    modal_import_token_label: "Admin Token (STATLLM_ADMIN_TOKEN):",
+    modal_import_token_label: "Admin Token:",
     modal_import_token_placeholder: "Enter server-configured admin token",
     modal_cancel: "Cancel",
     modal_choose_file: "Select ZIP File",
@@ -568,6 +813,9 @@ const I18N = {
     matrix_tip_winrate: "Win Rate",
     matrix_tip_spread50: "50% Spread",
     matrix_tip_spread90: "90% Spread",
+    outlier_outside_90: "Outside 90% Spread (Outlier)",
+    outlier_within_50: "Within 50% Spread",
+    outlier_within_90: "Within 90% Spread",
 
     footer_license: "StatLLM Open Source Project · Under MIT License",
     footer_repo: "GitHub Repository",
@@ -581,6 +829,8 @@ function t(key) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  initTooltipController();
+  initNativeDialogs();
   initLanguage();
   initTheme();
   await loadInitialData();
@@ -661,7 +911,8 @@ function applyLanguage(lang) {
   }
   const langToggleBtn = document.getElementById("lang-toggle-btn");
   if (langToggleBtn) {
-    langToggleBtn.title = t("title_lang_toggle");
+    setTooltip(langToggleBtn, t("title_lang_toggle"));
+    langToggleBtn.setAttribute("aria-label", t("title_lang_toggle"));
   }
 
   // Update theme button text & tooltip
@@ -672,19 +923,20 @@ function applyLanguage(lang) {
   }
   const themeToggleBtn = document.getElementById("theme-toggle-btn");
   if (themeToggleBtn) {
-    themeToggleBtn.title = t("title_theme_toggle");
+    setTooltip(themeToggleBtn, t("title_theme_toggle"));
+    themeToggleBtn.setAttribute("aria-label", t("title_theme_toggle"));
   }
 
   // Update reset and lambda button tooltips
   const resetBtn = document.getElementById("reset-submissions-btn");
-  if (resetBtn) resetBtn.title = t("title_reset_btn");
+  if (resetBtn) setTooltip(resetBtn, t("title_reset_btn"));
   const lambdaHelpBtn = document.getElementById("lambda-help-btn");
-  if (lambdaHelpBtn) lambdaHelpBtn.title = t("title_lambda_help");
-
-  // Update cached header stats and database tab units
-  if (cachedStats) {
-    updateHeaderStats(cachedStats);
+  if (lambdaHelpBtn) {
+    setTooltip(lambdaHelpBtn, t("title_lambda_help"));
+    lambdaHelpBtn.setAttribute("aria-label", t("title_lambda_help"));
   }
+
+  // Update cached database tab units
   const posEl = document.getElementById("db-pos-tokens");
   if (posEl) {
     posEl.innerText = formatPositionalTokenCount(cachedStats);
@@ -716,16 +968,21 @@ function applyLanguage(lang) {
       txtArea.placeholder = t("output_placeholder");
     }
     const copyBtn = row.querySelector("button[onclick='copyRowPrompt(this)']");
-    if (copyBtn) copyBtn.title = t("prompt_copy_title");
+    if (copyBtn) {
+      setTooltip(copyBtn, t("prompt_copy_title"));
+      copyBtn.setAttribute("aria-label", t("prompt_copy_title"));
+    }
     const dupBtn = row.querySelector("button[onclick='duplicateRow(this)']");
     if (dupBtn) {
-      dupBtn.title = t("action_resample_tip");
+      setTooltip(dupBtn, t("action_resample_tip"));
+      dupBtn.setAttribute("aria-label", t("action_resample_tip"));
       const span = dupBtn.querySelector("span");
       if (span) span.textContent = t("action_resample");
     }
     const delBtn = row.querySelector("button[onclick='deleteRow(this)']");
     if (delBtn) {
-      delBtn.title = t("action_delete_tip");
+      setTooltip(delBtn, t("action_delete_tip"));
+      delBtn.setAttribute("aria-label", t("action_delete_tip"));
       const span = delBtn.querySelector("span");
       if (span) span.textContent = t("action_delete");
     }
@@ -855,41 +1112,46 @@ function renderMath() {
 }
 
 async function loadInitialData() {
+  if (initialLoadController) initialLoadController.abort();
+  initialLoadController = new AbortController();
+  const reqSeq = ++initialLoadSeq;
+  const { signal } = initialLoadController;
+
   try {
     const [probesRes, modelsRes, statsRes, clusterRes] = await Promise.all([
-      fetch("/api/probes"),
-      fetch("/api/models"),
-      fetch("/api/stats"),
-      fetch("/api/cluster")
+      fetch("/api/probes", { signal }),
+      fetch("/api/models", { signal }),
+      fetch("/api/stats", { signal }),
+      fetch("/api/cluster", { signal })
     ]);
 
-    PROBES_DATA = await probesRes.json();
-    MODELS_DATA = await modelsRes.json();
-    const stats = await statsRes.json();
-    cachedStats = stats;
-    currentClusterData = await clusterRes.json();
+    const [probesData, modelsData, stats, clusterData] = await Promise.all([
+      probesRes.json(),
+      modelsRes.json(),
+      statsRes.json(),
+      clusterRes.json()
+    ]);
 
-    updateHeaderStats(stats);
+    if (reqSeq !== initialLoadSeq) return;
+
+    PROBES_DATA = probesData;
+    MODELS_DATA = modelsData;
+    cachedStats = stats;
+    currentClusterData = clusterData;
+
     const posEl = document.getElementById("db-pos-tokens");
     if (posEl) posEl.innerText = formatPositionalTokenCount(stats);
 
     renderClusterCanvas(currentClusterData);
     populateKnownModelsDatalist();
   } catch (err) {
+    if (err && err.name === "AbortError") return;
     console.error("Failed to load initial data", err);
   }
 }
 
 function updateHeaderStats(stats) {
-  const badge = document.getElementById("header-db-stats");
-  if (badge) {
-    const rawCount = stats?.official_samples ?? stats?.total_samples;
-    if (typeof rawCount === "number" && Number.isFinite(rawCount)) {
-      badge.textContent = `${rawCount.toLocaleString()} ${t("db_badge_suffix")}`;
-    } else {
-      badge.textContent = "—";
-    }
-  }
+  if (stats) cachedStats = stats;
 }
 
 function buildProbeOptionsHtml(selectedProbeId) {
@@ -913,8 +1175,8 @@ function buildProbeOptionsHtml(selectedProbeId) {
     }
   });
 
-  const recLabel = currentLang === "en" ? "⭐ High Discrimination Probes (Recommended)" : "⭐ 高区分度基准探针 (推荐)";
-  const otherLabel = currentLang === "en" ? "📋 Exploratory & Historical Probes" : "📋 其他实验与历史探针";
+  const recLabel = currentLang === "en" ? "High Discrimination Probes (Recommended)" : "高区分度基准探针 (推荐)";
+  const otherLabel = currentLang === "en" ? "Exploratory & Historical Probes" : "其他实验与历史探针";
 
   let html = `<optgroup label="${escapeHtml(recLabel)}">${recOptions}</optgroup>`;
   if (otherOptions) {
@@ -1024,7 +1286,9 @@ function detectProbeFromText(rawText) {
   return null;
 }
 
-function handleRowRawTextInput(textareaEl) {
+function handleRowRawTextInput(textareaEl, event) {
+  clearInlineError("eval-validation-error");
+  if (isImeComposing(event)) return;
   const text = textareaEl.value;
   const detected = detectProbeFromText(text);
   if (!detected) return;
@@ -1109,9 +1373,9 @@ function addSubmissionRow(probeId = "arr_pseudo_cvc5", rawText = "") {
 
       <div class="relative mt-2.5 p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800/90 group flex-1 min-h-[76px] flex flex-col justify-center">
         <p class="row-prompt-text text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed font-mono select-all pr-8 break-words whitespace-pre-wrap">${escapeHtml(selectedPrompt)}</p>
-        <button type="button" onclick="copyRowPrompt(this)" title="${escapeHtml(t("prompt_copy_title"))}" class="absolute top-2.5 right-2.5 p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition cursor-pointer">
-          <svg class="w-4 h-4 copy-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"></path></svg>
-          <svg class="w-4 h-4 check-icon hidden text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+        <button type="button" onclick="copyRowPrompt(this)" data-tooltip="${escapeHtml(t("prompt_copy_title"))}" aria-label="${escapeHtml(t("prompt_copy_title"))}" class="absolute top-2.5 right-2.5 p-1.5 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition cursor-pointer">
+          <svg class="w-4 h-4 copy-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"></path></svg>
+          <svg class="w-4 h-4 check-icon hidden text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
         </button>
       </div>
     </div>
@@ -1128,17 +1392,17 @@ function addSubmissionRow(probeId = "arr_pseudo_cvc5", rawText = "") {
       
       <div class="flex flex-col sm:flex-row gap-2.5 items-stretch mt-1.5 flex-1 min-h-0">
         <div class="w-full flex-1 flex flex-col min-h-0">
-          <textarea oninput="handleRowRawTextInput(this)" class="row-raw-text w-full h-full flex-1 min-h-[120px] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3.5 text-sm text-slate-900 dark:text-slate-100 font-mono placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition resize-none" placeholder="${escapeHtml(t("output_placeholder"))}">${escapeHtml(rawText)}</textarea>
+          <textarea oninput="handleRowRawTextInput(this, event)" class="row-raw-text w-full h-full flex-1 min-h-[120px] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3.5 text-sm text-slate-900 dark:text-slate-100 font-mono placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition resize-none" placeholder="${escapeHtml(t("output_placeholder"))}">${escapeHtml(rawText)}</textarea>
         </div>
         
         <div class="flex sm:flex-col gap-1.5 shrink-0 self-end sm:self-start">
-          <button type="button" onclick="duplicateRow(this)" title="${t("action_resample_tip")}" class="px-3 py-2.5 sm:p-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-950 dark:hover:bg-slate-800 text-sky-600 dark:text-sky-400 border border-slate-200 dark:border-slate-800 hover:border-sky-400 transition flex items-center gap-1.5 justify-center cursor-pointer shadow-2xs">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
-            <span class="sm:hidden text-xs font-semibold">${t("action_resample")}</span>
+          <button type="button" onclick="duplicateRow(this)" data-tooltip="${escapeHtml(t("action_resample_tip"))}" aria-label="${escapeHtml(t("action_resample_tip"))}" class="px-3 py-2.5 sm:p-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-950 dark:hover:bg-slate-800 text-sky-600 dark:text-sky-400 border border-slate-200 dark:border-slate-800 hover:border-sky-400 transition flex items-center gap-1.5 justify-center cursor-pointer shadow-2xs">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
+            <span class="sm:hidden text-xs font-semibold">${escapeHtml(t("action_resample"))}</span>
           </button>
-          <button type="button" onclick="deleteRow(this)" title="${t("action_delete_tip")}" class="px-3 py-2.5 sm:p-2.5 rounded-lg bg-slate-100 hover:bg-rose-50 dark:bg-slate-950 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-800 transition flex items-center gap-1.5 justify-center cursor-pointer shadow-2xs">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-            <span class="sm:hidden text-xs font-semibold">${t("action_delete")}</span>
+          <button type="button" onclick="deleteRow(this)" data-tooltip="${escapeHtml(t("action_delete_tip"))}" aria-label="${escapeHtml(t("action_delete_tip"))}" class="px-3 py-2.5 sm:p-2.5 rounded-lg bg-slate-100 hover:bg-rose-50 dark:bg-slate-950 dark:hover:bg-rose-950/40 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 border border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-800 transition flex items-center gap-1.5 justify-center cursor-pointer shadow-2xs">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+            <span class="sm:hidden text-xs font-semibold">${escapeHtml(t("action_delete"))}</span>
           </button>
         </div>
       </div>
@@ -1214,6 +1478,7 @@ function resetSubmissions() {
  * Execute Statistical Evaluation
  */
 async function executeEvaluation() {
+  clearInlineError("eval-validation-error");
   const rows = document.querySelectorAll(".submission-row");
   const submissions = [];
   const submittedRowIds = [];
@@ -1230,7 +1495,10 @@ async function executeEvaluation() {
   });
 
   if (submissions.length === 0) {
-    alert(t("alert_no_input"));
+    showInlineError("eval-validation-error", t("alert_no_input"));
+    showToast(t("alert_no_input"), "error");
+    const firstInput = document.querySelector(".row-raw-text");
+    if (firstInput) firstInput.focus();
     return;
   }
 
@@ -1247,11 +1515,16 @@ async function executeEvaluation() {
     const claimedInput = document.getElementById("claimed-model-input");
     claimedModel = claimedInput ? claimedInput.value.trim() : "";
     if (!claimedModel) {
-      alert(t("alert_claimed_model_required"));
+      showInlineError("eval-validation-error", t("alert_claimed_model_required"));
+      showToast(t("alert_claimed_model_required"), "error");
       if (claimedInput) claimedInput.focus();
       return;
     }
   }
+
+  if (evalController) evalController.abort();
+  evalController = new AbortController();
+  const reqSeq = ++evalReqSeq;
 
   const runBtn = document.getElementById("run-eval-btn");
   const spinner = document.getElementById("run-btn-spinner");
@@ -1262,6 +1535,7 @@ async function executeEvaluation() {
     const res = await fetch("/api/evaluate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: evalController.signal,
       body: JSON.stringify({
         submissions: submissions,
         consent_to_collect: consent,
@@ -1270,12 +1544,16 @@ async function executeEvaluation() {
       })
     });
 
+    if (reqSeq !== evalReqSeq) return;
+
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || "Evaluation failed");
     }
 
     const data = await res.json();
+    if (reqSeq !== evalReqSeq) return;
+
     renderEvaluationResults(data);
 
     if (data.saved_samples_count && data.saved_samples_count > 0) {
@@ -1286,10 +1564,15 @@ async function executeEvaluation() {
       loadInitialData();
     }
   } catch (err) {
-    alert(`${t("alert_eval_err")}${err.message}`);
+    if (err && err.name === "AbortError") return;
+    const msg = `${t("alert_eval_err")}${err.message}`;
+    showInlineError("eval-validation-error", msg);
+    showToast(msg, "error");
   } finally {
-    runBtn.disabled = false;
-    spinner.classList.add("hidden");
+    if (reqSeq === evalReqSeq) {
+      runBtn.disabled = false;
+      spinner.classList.add("hidden");
+    }
   }
 }
 
@@ -1452,7 +1735,7 @@ function renderEvaluationResults(data) {
           const btnLabel = t("btn_switch_reeval").replace("{suggested}", sugProbe);
           fixBtnHtml = `
             <button type="button" data-row-id="${escapeHtml(targetRowId)}" data-sub-idx="${subIdx}" data-suggested-probe="${escapeHtml(w.suggested_probe_id)}" class="btn-autofix-probe mt-2.5 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs transition cursor-pointer">
-              <span>⚡</span>
+              ${ICON_BOLT}
               <span>${escapeHtml(btnLabel)}</span>
             </button>
           `;
@@ -1506,8 +1789,8 @@ function renderEvaluationResults(data) {
     const tr = document.createElement("tr");
     tr.className = "hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors";
 
-    const probeItem = PROBE_I18N[rec.probe_id];
-    const probeTitle = probeItem ? (currentLang === "en" ? probeItem.en_title : probeItem.zh_title) : rec.probe_id;
+    const probeTitle = getLocalizedProbeTitle(rec.probe_id);
+    const probeTooltip = `${probeTitle} (${rec.probe_id})`;
 
     const tokenBadges = (rec.parsed_tokens || []).map(tok =>
       `<span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-mono text-xs font-semibold">${escapeHtml(formatDisplayToken(tok))}</span>`
@@ -1515,13 +1798,13 @@ function renderEvaluationResults(data) {
 
     const isDup = rec.is_duplicate;
     const dupBadge = isDup
-      ? `<span class="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold font-mono text-xs ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">⚠ ${escapeHtml(t("comp_duplicate"))}</span>`
+      ? `<span class="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold font-mono text-xs ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">${ICON_WARN}<span>${escapeHtml(t("comp_duplicate"))}</span></span>`
       : "";
 
     tr.innerHTML = `
-      <td class="p-2.5 whitespace-nowrap font-mono text-xs">
-        <span class="font-bold text-slate-400 dark:text-slate-500 mr-1.5">#${idx + 1}</span>
-        <span class="font-semibold text-slate-800 dark:text-slate-200" title="${escapeHtml(probeTitle)}">${escapeHtml(rec.probe_id)}</span>
+      <td class="p-2.5 whitespace-nowrap text-xs">
+        <span class="font-mono font-bold text-slate-400 dark:text-slate-500 mr-1.5">#${idx + 1}</span>
+        <span class="font-sans font-semibold text-slate-800 dark:text-slate-200 inline-block align-bottom truncate max-w-[180px]" data-tooltip="${escapeHtml(probeTooltip)}">${escapeHtml(probeTitle)}</span>
       </td>
       <td class="p-2.5">
         <div class="flex flex-wrap gap-1 items-center max-w-full">
@@ -1531,10 +1814,10 @@ function renderEvaluationResults(data) {
       <td class="p-2.5 whitespace-nowrap text-center text-xs">
         <div class="inline-flex items-center gap-1.5 justify-center">
           ${rec.strictly_complied
-            ? `<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold font-mono">✓ ${escapeHtml(t("comp_json"))}</span>`
+            ? `<span class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold font-mono">${ICON_CHECK}<span>${escapeHtml(t("comp_json"))}</span></span>`
             : (rec.is_valid
-                ? `<span class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold font-mono">⚠ ${escapeHtml(t("comp_codeblock"))}</span>`
-                : `<span class="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold font-mono">✗ ${escapeHtml(t("comp_invalid"))}</span>`)}
+                ? `<span class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold font-mono">${ICON_WARN}<span>${escapeHtml(t("comp_codeblock"))}</span></span>`
+                : `<span class="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold font-mono">${ICON_ERROR}<span>${escapeHtml(t("comp_invalid"))}</span></span>`)}
           ${dupBadge}
         </div>
       </td>
@@ -1569,7 +1852,7 @@ function renderSampleAdvisory(evalRes) {
           </svg>
           <span class="font-medium">${escapeHtml(tipText)}</span>
         </div>
-        <button type="button" onclick="switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-ci-formula')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer p-0.5 shrink-0" title="${escapeHtml(t('robust_view_theory'))}">
+        <button type="button" onclick="switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-ci-formula')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer p-0.5 shrink-0" data-tooltip="${escapeHtml(t('robust_view_theory'))}" aria-label="${escapeHtml(t('robust_view_theory'))}">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
         </button>
       </div>
@@ -1687,7 +1970,7 @@ function renderRobustAttribution(robust) {
       <div class="flex items-center justify-between px-3 py-2 rounded-lg transition-colors ${bgStyle}">
         <div class="flex items-center gap-2.5 min-w-0">
           <span class="w-5 h-5 rounded-full ${badgeStyle} text-xs font-mono flex items-center justify-center shrink-0">${idx + 1}</span>
-          <span class="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+          <span class="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate" data-tooltip="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
         </div>
         <span class="font-mono text-xs sm:text-sm ${scoreStyle} shrink-0 ml-2">${probPct}%</span>
       </div>
@@ -1721,7 +2004,7 @@ function renderRobustAttribution(robust) {
       <div class="flex items-center justify-between px-3 py-2 rounded-lg transition-colors ${bgStyle}">
         <div class="flex items-center gap-2.5 min-w-0">
           <span class="w-5 h-5 rounded-full ${badgeStyle} text-xs font-mono flex items-center justify-center shrink-0">${idx + 1}</span>
-          <span class="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 truncate" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+          <span class="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 truncate" data-tooltip="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
         </div>
         <span class="font-mono text-xs sm:text-sm ${scoreStyle} shrink-0 ml-2">${probPct}%</span>
       </div>
@@ -1746,7 +2029,9 @@ function renderRobustAttribution(robust) {
     }
 
     const probeHeadersHtml = evaluatedProbes.map(p => {
-      return `<th class="p-2.5 text-center font-mono text-xs whitespace-nowrap min-w-[130px]">#${p.index} (${escapeHtml(p.probe_id)})</th>`;
+      const pTitle = getLocalizedProbeTitle(p.probe_id);
+      const pShort = getShortProbeLabel(p.probe_id);
+      return `<th class="p-2.5 text-center font-mono text-xs whitespace-nowrap min-w-[110px]" data-tooltip="${escapeHtml(`${pTitle} (${p.probe_id})`)}">#${p.index} · ${escapeHtml(pShort)}</th>`;
     }).join("");
 
     const multiRows = robust.model_breakdown.map((mb, rowIndex) => {
@@ -1775,9 +2060,9 @@ function renderRobustAttribution(robust) {
           ? "text-emerald-600 dark:text-emerald-400 font-bold"
           : "text-slate-700 dark:text-slate-300 font-medium";
 
-        const cellTitle = `${pd.probe_id || ""}: Δ=${pDelta >= 0 ? '+' : ''}${Number(pDelta).toFixed(2)}, w=${Number(pW).toFixed(3)}`;
+        const cellTitle = `${getLocalizedProbeTitle(pd.probe_id || "")} (${pd.probe_id || ""}): Δ=${pDelta >= 0 ? '+' : ''}${Number(pDelta).toFixed(2)}, w=${Number(pW).toFixed(3)}`;
         return `
-          <td class="p-2.5 text-center font-mono text-xs whitespace-nowrap" title="${escapeHtml(cellTitle)}">
+          <td class="p-2.5 text-center font-mono text-xs whitespace-nowrap" data-tooltip="${escapeHtml(cellTitle)}">
             <span class="${valColor}">${sign}${Number(pWDelta).toFixed(2)}</span>
             <span class="text-[10px] text-slate-400 dark:text-slate-500 ml-1">(w=${Number(pW).toFixed(2)})</span>
           </td>
@@ -1887,9 +2172,8 @@ function renderRobustAttribution(robust) {
           <td class="p-2.5 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold whitespace-nowrap">
             #${idx + 1}
           </td>
-          <td class="p-2.5 font-mono text-xs sm:text-sm whitespace-nowrap">
-            <span class="font-bold text-slate-800 dark:text-slate-200" title="${escapeHtml(probeTitle)}">${escapeHtml(item.probe_id)}</span>
-            <span class="text-xs text-slate-400 dark:text-slate-500 font-sans ml-1.5">(${escapeHtml(probeTitle)})</span>
+          <td class="p-2.5 text-xs sm:text-sm whitespace-nowrap">
+            <span class="font-sans font-semibold text-slate-800 dark:text-slate-200" data-tooltip="${escapeHtml(`${probeTitle} (${item.probe_id})`)}">${escapeHtml(probeTitle)}</span>
           </td>
           <td class="p-2.5 text-center font-mono text-xs sm:text-sm ${favoredClass} whitespace-nowrap">
             <span>${escapeHtml(favoredModel)}</span>
@@ -1956,7 +2240,7 @@ function renderRobustAttribution(robust) {
           <h3 class="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
             ${escapeHtml(t("robust_title"))}
           </h3>
-          <button type="button" onclick="window.switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-robust-tournament')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer p-0.5" title="${escapeHtml(t('robust_view_theory'))}">
+          <button type="button" onclick="window.switchToTab('tab-theory'); setTimeout(() => document.getElementById('section-robust-tournament')?.scrollIntoView({behavior: 'smooth'}), 100);" class="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer p-0.5" data-tooltip="${escapeHtml(t('robust_view_theory'))}" aria-label="${escapeHtml(t('robust_view_theory'))}">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
           </button>
         </div>
@@ -2103,12 +2387,12 @@ function renderForestPlot(
         <div class="col-span-12 sm:col-span-5 flex items-center justify-between gap-2 min-w-0">
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-3.5 h-3.5 rounded-full shrink-0 shadow-xs" style="background-color: ${color}"></span>
-            <span class="font-bold text-slate-900 dark:text-white text-sm truncate" title="${safeModel}">${safeModel}</span>
+            <span class="font-bold text-slate-900 dark:text-white text-sm truncate" data-tooltip="${safeModel}">${safeModel}</span>
           </div>
           <div class="flex items-center gap-2 font-mono shrink-0">
             <span class="text-sm font-bold text-sky-600 dark:text-sky-400">${probPct}%</span>
             <!-- Clean single 95% interval pill badge with hover explanation -->
-            <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 shadow-2xs cursor-help" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%] (${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%])">
+            <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 shadow-2xs cursor-help" data-tooltip="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%] (${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%])">
               [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]
             </span>
           </div>
@@ -2116,7 +2400,7 @@ function renderForestPlot(
 
         <!-- Statistical Error Bar Coordinate Strip (0% to 100%) -->
         <div class="col-span-12 sm:col-span-7">
-          <div class="relative w-full h-9 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/90 rounded-md flex items-center px-1 group cursor-default" title="${safeTooltip}">
+          <div class="relative w-full h-9 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/90 rounded-md flex items-center px-1 group cursor-default" data-tooltip="${safeTooltip}">
             <!-- Vertical Grid Reference Lines at 0%, 25%, 50%, 75%, 100% -->
             <div class="absolute inset-0 flex justify-between pointer-events-none opacity-25">
               <div class="border-r border-slate-400 dark:border-slate-600 h-full w-0"></div>
@@ -2127,19 +2411,19 @@ function renderForestPlot(
             </div>
 
             <!-- 95% Confidence Interval Whisker Line (Thin Whisker) -->
-            <div class="absolute h-1 rounded-full cursor-help hover:h-1.5 transition-all z-0" style="left: ${ci95LowPct}%; width: ${ci95WidthPct}%; background-color: ${color}; opacity: 0.7;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute h-1 rounded-full cursor-help hover:h-1.5 transition-all z-0" style="left: ${ci95LowPct}%; width: ${ci95WidthPct}%; background-color: ${color}; opacity: 0.7;" data-tooltip="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- Left Whisker End Cap -->
-            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95LowPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95LowPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" data-tooltip="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- Right Whisker End Cap -->
-            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95HighPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" title="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
+            <div class="absolute w-1 h-3.5 rounded-xs cursor-help hover:w-1.5 transition-all z-0" style="left: ${ci95HighPct}%; background-color: ${color}; top: 50%; transform: translateY(-50%); opacity: 0.85;" data-tooltip="${escapeHtml(t("ci_legend_95"))}: [${ci95LowPct.toFixed(1)}% ~ ${ci95HighPct.toFixed(1)}%]"></div>
 
             <!-- 68% Core Confidence Interval Pill Band (Thick Band) -->
-            <div class="absolute h-3.5 rounded-full cursor-help transition-all shadow-2xs hover:h-4.5 hover:opacity-60 z-10" style="left: ${ci68LowPct}%; width: ${ci68WidthPct}%; background-color: ${color}; opacity: 0.38; border: 1.5px solid ${color}90;" title="${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%]"></div>
+            <div class="absolute h-3.5 rounded-full cursor-help transition-all shadow-2xs hover:h-4.5 hover:opacity-60 z-10" style="left: ${ci68LowPct}%; width: ${ci68WidthPct}%; background-color: ${color}; opacity: 0.38; border: 1.5px solid ${color}90;" data-tooltip="${escapeHtml(t("ci_legend_68"))}: [${ci68LowPct.toFixed(1)}% ~ ${ci68HighPct.toFixed(1)}%]"></div>
 
             <!-- Point Estimate Marker (Center Circle) -->
-            <div class="absolute w-4 h-4 rounded-full border-2 border-white dark:border-slate-950 shadow-md z-20 cursor-help transition-transform hover:scale-135" style="left: ${centerPct}%; background-color: ${color}; top: 50%; transform: translate(-50%, -50%);" title="${escapeHtml(t("ci_point_tip"))}: ${probPct}% (LL: ${escapeHtml(ll)})"></div>
+            <div class="absolute w-4 h-4 rounded-full border-2 border-white dark:border-slate-950 shadow-md z-20 cursor-help transition-transform hover:scale-135" style="left: ${centerPct}%; background-color: ${color}; top: 50%; transform: translate(-50%, -50%);" data-tooltip="${escapeHtml(t("ci_point_tip"))}: ${probPct}% (LL: ${escapeHtml(ll)})"></div>
           </div>
         </div>
       </div>
@@ -2825,13 +3109,21 @@ function setupPcaCanvasListeners(canvas, clusterData) {
  * Refresh Benchmark Database Tab
  */
 async function refreshDbStats() {
+  if (dbStatsController) dbStatsController.abort();
+  dbStatsController = new AbortController();
+  const reqSeq = ++dbStatsReqSeq;
+  const { signal } = dbStatsController;
+
   try {
     const [statsRes, tokenRes] = await Promise.all([
-      fetch("/api/stats"),
-      fetch("/api/token-usage")
+      fetch("/api/stats", { signal }),
+      fetch("/api/token-usage", { signal })
     ]);
-    const stats = await statsRes.json();
-    const tokenUsage = await tokenRes.json();
+    const [stats, tokenUsage] = await Promise.all([
+      statsRes.json(),
+      tokenRes.json()
+    ]);
+    if (reqSeq !== dbStatsReqSeq) return;
     cachedStats = stats;
     updateHeaderStats(stats);
 
@@ -2860,6 +3152,7 @@ async function refreshDbStats() {
       tbody.appendChild(tr);
     });
   } catch (err) {
+    if (err && err.name === "AbortError") return;
     console.error("Failed to refresh db stats", err);
   }
 }
@@ -2905,16 +3198,22 @@ async function exportArchiveZip() {
 
 function openImportModal() {
   const modal = document.getElementById("import-modal");
-  if (modal) modal.style.display = "flex";
+  if (!modal) return;
+  clearInlineError("import-modal-error");
+  hideSharedTooltip();
+  dismissAllToasts();
+  if (!modal.open && typeof modal.showModal === "function") {
+    modal.showModal();
+  }
 }
 
 function closeImportModal() {
   const modal = document.getElementById("import-modal");
-  if (modal) modal.style.display = "none";
-  const input = document.getElementById("archive-file-input");
-  if (input) input.value = "";
-  const tokenInput = document.getElementById("import-admin-token");
-  if (tokenInput) tokenInput.value = "";
+  if (modal && modal.open && typeof modal.close === "function") {
+    modal.close();
+  } else if (modal) {
+    modal.returnValue = "";
+  }
 }
 
 async function onArchiveFileSelected(inputEl) {
@@ -2956,15 +3255,39 @@ async function onArchiveFileSelected(inputEl) {
   }
 }
 
+function dismissAllToasts() {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  container.innerHTML = "";
+  if (typeof container.hidePopover === "function") {
+    try {
+      if (container.matches(":popover-open")) container.hidePopover();
+    } catch (_) {}
+  }
+  container.classList.remove("is-open");
+}
+
 function showToast(msg, type = "info") {
+  // Suppress transient top-layer toasts while a modal <dialog open> is active
+  if (hasOpenModalDialog()) return;
   const container = document.getElementById("toast-container");
   if (!container) return;
 
+  if (typeof container.showPopover === "function") {
+    try {
+      if (!container.matches(":popover-open")) container.showPopover();
+    } catch (_) {
+      container.classList.add("is-open");
+    }
+  } else {
+    container.classList.add("is-open");
+  }
+
   const toast = document.createElement("div");
-  const bg = type === "error" 
-    ? "bg-rose-600 text-white" 
-    : type === "success" 
-      ? "bg-emerald-600 text-white" 
+  const bg = type === "error"
+    ? "bg-rose-600 text-white"
+    : type === "success"
+      ? "bg-emerald-600 text-white"
       : "bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900";
 
   toast.className = `pointer-events-auto px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-semibold flex items-center gap-2 transition transform translate-y-2 opacity-0 duration-200 ${bg}`;
@@ -2977,7 +3300,17 @@ function showToast(msg, type = "info") {
 
   setTimeout(() => {
     toast.classList.add("opacity-0", "translate-y-2");
-    setTimeout(() => toast.remove(), 300);
+    setTimeout(() => {
+      toast.remove();
+      if (container.childElementCount === 0) {
+        if (typeof container.hidePopover === "function") {
+          try {
+            if (container.matches(":popover-open")) container.hidePopover();
+          } catch (_) {}
+        }
+        container.classList.remove("is-open");
+      }
+    }, 300);
   }, 3500);
 }
 
@@ -3010,20 +3343,25 @@ function toggleClaimedModelInput() {
 function openContributeModal() {
   const modal = document.getElementById("contribute-modal");
   if (!modal) return;
-  modal.style.display = "flex";
+  clearInlineError("contribute-modal-error");
+  hideSharedTooltip();
+  dismissAllToasts();
   populateKnownModelsDatalist();
 
   const probeSelect = document.getElementById("modal-contribute-probe");
   if (probeSelect && PROBES_DATA) {
     probeSelect.innerHTML = "";
     PROBES_DATA.forEach(p => {
-      const item = PROBE_I18N[p.id];
-      const title = item ? (currentLang === "en" ? item.en_title : item.zh_title) : p.title;
+      const title = getLocalizedProbeTitle(p.id);
       const opt = document.createElement("option");
       opt.value = p.id;
       opt.textContent = title;
       probeSelect.appendChild(opt);
     });
+  }
+
+  if (!modal.open && typeof modal.showModal === "function") {
+    modal.showModal();
   }
 
   const modelInput = document.getElementById("modal-contribute-model");
@@ -3032,10 +3370,15 @@ function openContributeModal() {
 
 function closeContributeModal() {
   const modal = document.getElementById("contribute-modal");
-  if (modal) modal.style.display = "none";
+  if (modal && modal.open && typeof modal.close === "function") {
+    modal.close();
+  } else if (modal) {
+    modal.returnValue = "";
+  }
 }
 
 async function submitDirectContribution() {
+  clearInlineError("contribute-modal-error");
   const modelInput = document.getElementById("modal-contribute-model");
   const probeSelect = document.getElementById("modal-contribute-probe");
   const rawTextarea = document.getElementById("modal-contribute-raw");
@@ -3044,12 +3387,12 @@ async function submitDirectContribution() {
   const rawText = (rawTextarea?.value || "").trim();
 
   if (!modelName) {
-    alert(t("alert_claimed_model_required"));
+    showInlineError("contribute-modal-error", t("alert_claimed_model_required"));
     if (modelInput) modelInput.focus();
     return;
   }
   if (!rawText) {
-    alert(t("alert_no_input"));
+    showInlineError("contribute-modal-error", t("alert_no_input"));
     if (rawTextarea) rawTextarea.focus();
     return;
   }
@@ -3072,7 +3415,7 @@ async function submitDirectContribution() {
       const err = await res.json();
       throw new Error(err.detail || "Contribution failed");
     }
-    const data = await res.json();
+    await res.json();
     closeContributeModal();
     const msg = t("toast_contribution_saved")
       .replace("{count}", "1")
@@ -3081,7 +3424,7 @@ async function submitDirectContribution() {
     if (rawTextarea) rawTextarea.value = "";
     loadInitialData();
   } catch (err) {
-    alert(err.message);
+    showInlineError("contribute-modal-error", err.message);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3178,6 +3521,7 @@ function initCustomDropdown(selectId) {
     });
 
     document.addEventListener("keydown", (e) => {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         menu.classList.add("hidden");
         const c = trigger.querySelector(".custom-chevron");
@@ -3328,10 +3672,19 @@ async function onMatrixProbeChange() {
 }
 
 async function loadProbeMatrixData(probeId) {
+  if (matrixController) matrixController.abort();
+  matrixController = new AbortController();
+  const reqSeq = ++matrixReqSeq;
+
   try {
-    const res = await fetch(`/api/probes/${probeId}/matrix`);
+    const res = await fetch(`/api/probes/${probeId}/matrix`, {
+      signal: matrixController.signal
+    });
+    if (reqSeq !== matrixReqSeq) return;
     if (!res.ok) throw new Error("Failed to load probe matrix");
-    currentMatrixData = await res.json();
+    const matrixPayload = await res.json();
+    if (reqSeq !== matrixReqSeq) return;
+    currentMatrixData = matrixPayload;
 
     // Render KPI Cards
     const kpiMdi = document.getElementById("matrix-kpi-mdi");
@@ -3360,7 +3713,7 @@ async function loadProbeMatrixData(probeId) {
       const m2 = getModelDisplayName(p[1]) || "--";
       const val = (currentMatrixData.min_bottleneck_margin * 100).toFixed(1);
       kpiBneck.innerHTML = `<span>${escapeHtml(m1)} vs ${escapeHtml(m2)}</span><span class="block text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">(${escapeHtml(val)}%)</span>`;
-      kpiBneck.title = `${p[0] || "--"} vs ${p[1] || "--"} (${val}%)`;
+      setTooltip(kpiBneck, `${p[0] || "--"} vs ${p[1] || "--"} (${val}%)`);
     }
     if (kpiInv) kpiInv.textContent = `${currentMatrixData.inversions_count}`;
 
@@ -3369,6 +3722,7 @@ async function loadProbeMatrixData(probeId) {
     renderFocusPairDetails();
     renderMatrixHeatmapTable();
   } catch (err) {
+    if (err && err.name === "AbortError") return;
     console.error("Error loading matrix data:", err);
   }
 }
@@ -3510,7 +3864,7 @@ function renderMatrixHeatmapTable() {
   html += `<th class="p-2 text-left font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-100 dark:bg-slate-800">${escapeHtml(t("matrix_th_corner"))}</th>`;
   models.forEach(m => {
     const shortName = getModelDisplayName(m).split(" ")[0];
-    html += `<th class="p-1.5 text-center font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 min-w-[70px]" title="${escapeHtml(m)}">${escapeHtml(shortName)}</th>`;
+    html += `<th class="p-1.5 text-center font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 min-w-[70px]" data-tooltip="${escapeHtml(m)}">${escapeHtml(shortName)}</th>`;
   });
   html += `</tr></thead>`;
 
@@ -3519,7 +3873,7 @@ function renderMatrixHeatmapTable() {
   models.forEach(mA => {
     const dNameA = getModelDisplayName(mA).split(" ")[0];
     html += `<tr>`;
-    html += `<td class="p-2 font-bold text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-50 dark:bg-slate-900 truncate max-w-[120px]" title="${escapeHtml(mA)}">${escapeHtml(dNameA)}</td>`;
+    html += `<td class="p-2 font-bold text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 sticky left-0 bg-slate-50 dark:bg-slate-900 truncate max-w-[120px]" data-tooltip="${escapeHtml(mA)}">${escapeHtml(dNameA)}</td>`;
 
     models.forEach(mB => {
       if (mA === mB) {
@@ -3551,7 +3905,7 @@ function renderMatrixHeatmapTable() {
           const p95 = pair.p05_p95_range ? (pair.p05_p95_range[1] * 100).toFixed(1) : "--";
           const cellTitle = `${mA} vs ${mB}\n${tipMedLabel}: ${(med * 100).toFixed(1)}%\n${tipWinLabel}: ${winDec}\n${tipSpread50Label}: [${iqr0}%, ${iqr1}%]\n${tipSpread90Label}: [${p05}%, ${p95}%]`;
 
-          html += `<td data-model-a="${escapeHtml(mA)}" data-model-b="${escapeHtml(mB)}" class="matrix-pair-cell p-1.5 text-center cursor-pointer hover:ring-2 hover:ring-indigo-500 border border-slate-200 dark:border-slate-800 transition ${bgClass}" title="${escapeHtml(cellTitle)}">
+          html += `<td data-model-a="${escapeHtml(mA)}" data-model-b="${escapeHtml(mB)}" class="matrix-pair-cell p-1.5 text-center cursor-pointer hover:ring-2 hover:ring-indigo-500 border border-slate-200 dark:border-slate-800 transition ${bgClass}" data-tooltip="${escapeHtml(cellTitle)}">
             <span class="block">${med >= 0 ? "+" : ""}${medPct}%</span>
             <span class="block text-[10px] opacity-75 font-mono">${winDec}</span>
           </td>`;
@@ -3566,10 +3920,12 @@ function renderMatrixHeatmapTable() {
 }
 
 async function runSingleProbeTest() {
+  clearInlineError("matrix-live-error");
   const inputEl = document.getElementById("matrix-live-input");
   const rawText = inputEl ? inputEl.value.trim() : "";
   if (!rawText) {
-    alert(t("alert_no_input"));
+    showInlineError("matrix-live-error", t("alert_no_input"));
+    showToast(t("alert_no_input"), "error");
     if (inputEl) inputEl.focus();
     return;
   }
@@ -3579,6 +3935,10 @@ async function runSingleProbeTest() {
   const mA = selA ? selA.value : "";
   const mB = selB ? selB.value : "";
 
+  if (singleProbeController) singleProbeController.abort();
+  singleProbeController = new AbortController();
+  const reqSeq = ++singleProbeReqSeq;
+
   const btn = document.getElementById("matrix-live-btn");
   if (btn) btn.disabled = true;
 
@@ -3586,6 +3946,7 @@ async function runSingleProbeTest() {
     const res = await fetch("/api/evaluate/single-probe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: singleProbeController.signal,
       body: JSON.stringify({
         probe_id: currentMatrixProbeId,
         raw_text: rawText,
@@ -3594,12 +3955,16 @@ async function runSingleProbeTest() {
       })
     });
 
+    if (reqSeq !== singleProbeReqSeq) return;
+
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || "Single probe evaluation failed");
     }
 
     const data = await res.json();
+    if (reqSeq !== singleProbeReqSeq) return;
+
     const resultCard = document.getElementById("matrix-live-result");
     if (!resultCard) return;
     resultCard.classList.remove("hidden");
@@ -3637,7 +4002,7 @@ async function runSingleProbeTest() {
 
     if (topModelEl) {
       topModelEl.textContent = `${getModelDisplayName(data.top_model)}${topFitVal}`;
-      topModelEl.title = data.top_model || "";
+      setTooltip(topModelEl, data.top_model || "");
     }
 
     if (fitAEl) {
@@ -3658,21 +4023,23 @@ async function runSingleProbeTest() {
         const d = diag.instant_delta;
         const iqr = diag.historical_iqr_50 || [];
         if (diag.is_outlier) {
-          outlierEl.textContent = currentLang === "en" ? "⚠️ Outside 90% Spread (Outlier)" : "⚠️ 落在 90% 散布区间外 (离群样本)";
+          outlierEl.innerHTML = `<span class="inline-flex items-center gap-1">${ICON_WARN}<span>${escapeHtml(t("outlier_outside_90"))}</span></span>`;
           outlierEl.className = "text-[11px] font-semibold text-rose-600 dark:text-rose-400";
         } else if (iqr.length === 2 && d >= iqr[0] && d <= iqr[1]) {
-          outlierEl.textContent = currentLang === "en" ? "✓ Within 50% Spread" : "✓ 处于 50% 散布区间内";
+          outlierEl.innerHTML = `<span class="inline-flex items-center gap-1">${ICON_CHECK}<span>${escapeHtml(t("outlier_within_50"))}</span></span>`;
           outlierEl.className = "text-[11px] font-semibold text-emerald-600 dark:text-emerald-400";
         } else {
-          outlierEl.textContent = currentLang === "en" ? "✓ Within 90% Spread" : "✓ 处于 90% 散布区间内";
+          outlierEl.innerHTML = `<span class="inline-flex items-center gap-1">${ICON_CHECK}<span>${escapeHtml(t("outlier_within_90"))}</span></span>`;
           outlierEl.className = "text-[11px] font-semibold text-sky-600 dark:text-sky-400";
         }
       }
     }
   } catch (err) {
-    alert(err.message);
+    if (err && err.name === "AbortError") return;
+    showInlineError("matrix-live-error", err.message);
+    showToast(err.message, "error");
   } finally {
-    if (btn) btn.disabled = false;
+    if (reqSeq === singleProbeReqSeq && btn) btn.disabled = false;
   }
 }
 
