@@ -550,6 +550,7 @@ const I18N = {
     modal_import_opt_replace: "全量覆盖 (重置底库为新快照)",
     modal_import_token_label: "管理员令牌：",
     modal_import_token_placeholder: "输入服务端配置的管理员令牌",
+    modal_close: "关闭",
     modal_cancel: "取消",
     modal_choose_file: "选择 ZIP 文件",
     toast_exporting: "正在生成 ZIP 归档包...",
@@ -763,6 +764,7 @@ const I18N = {
     modal_import_opt_replace: "Full Replace (Reset database to snapshot)",
     modal_import_token_label: "Admin Token:",
     modal_import_token_placeholder: "Enter server-configured admin token",
+    modal_close: "Close",
     modal_cancel: "Cancel",
     modal_choose_file: "Select ZIP File",
     toast_exporting: "Generating ZIP archive...",
@@ -901,6 +903,22 @@ function applyLanguage(lang) {
     const val = t(key);
     if (val) {
       el.placeholder = val;
+    }
+  });
+
+  // Translate all aria-labels and tooltips marked with data-i18n-aria-label / data-i18n-tooltip
+  document.querySelectorAll("[data-i18n-aria-label]").forEach(el => {
+    const key = el.getAttribute("data-i18n-aria-label");
+    const val = t(key);
+    if (val) {
+      el.setAttribute("aria-label", val);
+    }
+  });
+  document.querySelectorAll("[data-i18n-tooltip]").forEach(el => {
+    const key = el.getAttribute("data-i18n-tooltip");
+    const val = t(key);
+    if (val) {
+      setTooltip(el, val);
     }
   });
 
