@@ -138,14 +138,19 @@ statllm serve --port 8008
 ## 💻 CLI Usage
 
 ```bash
-# View all standard discrete probes
+# Check installed version
+statllm --version
+
+# View all standard discrete probes (human-readable or structured JSON)
 statllm probes
+statllm probes --json
 
 # Inspect database summary across all 13 active models
 statllm stats
 
-# Evaluate a quick response directly from CLI
+# Evaluate a response directly from CLI (add --json for machine-readable output)
 statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]"
+statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]" --json
 ```
 
 ---

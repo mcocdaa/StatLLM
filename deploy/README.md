@@ -5,7 +5,7 @@
 
 ## 目录结构
 ```text
-/root/workspace/statllm/
+<deploy-dir>/statllm/
 ├── .env.example          # 环境变量配置模板
 ├── .env                  # 运行期环境配置（权限 600）
 ├── init.sh               # 一键初始化/启动/更新脚本 (可执行)
@@ -19,7 +19,7 @@
 ## 快速启动
 
 ```bash
-cd /root/workspace/statllm
+cd <deploy-dir>/statllm
 
 # 1. 复制环境配置（可按需修改端口与版本标签）
 cp .env.example .env

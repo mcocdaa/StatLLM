@@ -142,25 +142,30 @@ statllm serve --port 8008
 ## 💻 命令行 CLI 用法
 
 ```bash
-# 查看题库列表与标准 Prompt
+# 查看当前版本号
+statllm --version
+
+# 查看题库列表与标准 Prompt（支持 --json 结构化输出）
 statllm probes
+statllm probes --json
 
 # 查看数据库 13 款活跃模型样本量与统计分布
 statllm stats
 
-# 命令行单次直接评测
+# 命令行直接评测（附加 --json 输出结构化结果）
 statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]"
+statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]" --json
 ```
 
 ---
 
 ## 🌐 Web 端核心功能
 
-- **🧪 盲测与鉴定实验室**：支持一键复制 Prompt、批量添加题目卡片、同题多次追加。
-- **📊 森林图不确定性分析**：展示非参数块状 Bootstrap 68%（`[16%, 84%]`）核心区间与 95%（`[2.5%, 97.5%]`）全幅区间，带详细数值 Hover 提示。
-- **🗺️ 2D PCA 聚类散点图**：直观展示 13 款模型在高维多探针 Hellinger 空间的 Bootstrap 质心云团（无偏样本协方差屏幕空间 95% 椭圆），并以中性子空间“★ 您当前测试点”无循环偏置定位。
-- **💡 智能数据量诊断卡片**：实时量化样本量不足对置信区间的扩张影响，并建议精准收窄幅度。
-- **🌐 纯净双语无缝切换**：中文与英文模式经过 Playwright 自动化测试严格审查，实现 0 字符污染。
+- **盲测与鉴定实验室**：支持一键复制 Prompt、批量添加题目卡片、同题多次追加。
+- **森林图不确定性分析**：展示非参数块状 Bootstrap 68%（`[16%, 84%]`）核心区间与 95%（`[2.5%, 97.5%]`）全幅区间，带详细数值 Hover 提示。
+- **2D PCA 聚类散点图**：直观展示 13 款模型在高维多探针 Hellinger 空间的 Bootstrap 质心云团（无偏样本协方差屏幕空间 95% 椭圆），并以中性子空间“★ 您当前测试点”无循环偏置定位。
+- **智能数据量诊断卡片**：实时量化样本量不足对置信区间的扩张影响，并建议精准收窄幅度。
+- **纯净双语无缝切换**：中文与英文模式经过 Playwright 自动化测试严格审查，实现 0 字符污染。
 
 ---
 
@@ -172,6 +177,15 @@ statllm eval --probe arr_int5 "[42, 17, 88, 5, 73]"
 
 ---
 
-## 📄 开源许可证
+## 📄 开源许可证与引用
 
 本项目遵循 [MIT License](LICENSE)。
+
+```bibtex
+@software{statllm2026,
+  title = {StatLLM: Black-Box Statistical Large Language Model Fingerprinting & Attribution},
+  author = {mcocdaa},
+  year = {2026},
+  url = {https://github.com/mcocdaa/StatLLM}
+}
+```
